@@ -47,19 +47,28 @@ write_artifacts() {
     shift
     local replay_args=()
     local arg
+    local stats_setup="unset TOON_STATS"
+    if [[ "${TOON_STATS:-}" == 1 ]]; then
+        stats_setup="export TOON_STATS=1"
+    fi
     local scenario_dir="${ARTIFACT_ROOT}/${scenario}"
     mkdir -p "$scenario_dir" || return 1
     cp "$stdout_file" "$scenario_dir/stdout.txt" || return 1
     cp "$stderr_file" "$scenario_dir/stderr.txt" || return 1
     cp "$FIXTURE" "$scenario_dir/fixture.jsonl" || return 1
     for arg in "$@"; do
-        replay_args+=("$(shell_quote "$arg")")
+        if [[ "$scenario" == robot_diff && "$arg" == "$DIFF_FIXTURE" ]]; then
+            cp "$DIFF_FIXTURE" "$scenario_dir/diff_since.jsonl" || return 1
+            replay_args+=("\"\$(dirname \"\$0\")/diff_since.jsonl\"")
+        else
+            replay_args+=("$(shell_quote "$arg")")
+        fi
     done
     cat > "$scenario_dir/replay.sh" <<EOF || return 1
 #!/usr/bin/env bash
 set -euo pipefail
 unset BV_OUTPUT_FORMAT TOON_DEFAULT_FORMAT
-export TOON_STATS=${TOON_STATS:-0}
+$stats_setup
 BVR_BIN="\${BVR_BIN:-$BVR}"
 "\$BVR_BIN" ${replay_args[*]} --beads-file "\$(dirname "\$0")/fixture.jsonl"
 EOF
@@ -85,6 +94,9 @@ run_capture() {
     local stdout_file="${out_dir}/stdout.txt"
     local stderr_file="${out_dir}/stderr.txt"
     local exit_code=0
+    if [[ "$scenario" == next_toon ]]; then
+        local -x TOON_STATS=1
+    fi
     "$BVR" "$@" --beads-file "$FIXTURE" >"$stdout_file" 2>"$stderr_file" || exit_code=$?
     write_artifacts "$scenario" "$stdout_file" "$stderr_file" "$exit_code" "$@" || return 1
     return "$exit_code"
@@ -136,12 +148,10 @@ else
     fail "triage_json"
 fi
 
-if TOON_STATS=1 run_capture "next_toon" --robot-next --format toon; then
-    if grep -q "savings" "${ARTIFACT_ROOT}/next_toon/stderr.txt"; then
-        pass "next_toon"
-    else
-        fail "next_toon"
-    fi
+if run_capture "next_toon" --robot-next --format toon &&
+    grep -qx "output_format: toon" "${ARTIFACT_ROOT}/next_toon/stdout.txt" &&
+    grep -q "savings" "${ARTIFACT_ROOT}/next_toon/stderr.txt"; then
+    pass "next_toon"
 else
     fail "next_toon"
 fi
@@ -170,19 +180,7 @@ else
     fail "graph_dot"
 fi
 
-mkdir -p "${ARTIFACT_ROOT}/robot_diff"
-if "$BVR" --robot-diff --diff-since "$DIFF_FIXTURE" --beads-file "$FIXTURE" \
-    >"${ARTIFACT_ROOT}/robot_diff/stdout.txt" 2>"${ARTIFACT_ROOT}/robot_diff/stderr.txt"; then
-    cp "$FIXTURE" "${ARTIFACT_ROOT}/robot_diff/fixture.jsonl"
-    cp "$DIFF_FIXTURE" "${ARTIFACT_ROOT}/robot_diff/diff_since.jsonl"
-    cat > "${ARTIFACT_ROOT}/robot_diff/replay.sh" <<EOF
-#!/usr/bin/env bash
-set -euo pipefail
-unset BV_OUTPUT_FORMAT TOON_DEFAULT_FORMAT TOON_STATS
-BVR_BIN="\${BVR_BIN:-$BVR}"
-"\$BVR_BIN" --robot-diff --diff-since "\$(dirname "\$0")/diff_since.jsonl" --beads-file "\$(dirname "\$0")/fixture.jsonl"
-EOF
-    chmod +x "${ARTIFACT_ROOT}/robot_diff/replay.sh"
+if run_capture "robot_diff" --robot-diff --diff-since "$DIFF_FIXTURE"; then
     if python3 - "${ARTIFACT_ROOT}/robot_diff/stdout.txt" <<'PY'
 import json
 import sys

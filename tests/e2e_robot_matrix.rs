@@ -537,6 +537,10 @@ fn e2e_robot_next_toon_stats_can_be_enabled_via_env() {
         String::from_utf8_lossy(&output.stderr)
     );
 
+    let decoded = decode_toon(&output.stdout);
+    assert_eq!(decoded["output_format"], "toon");
+    assert_eq!(decoded["id"], "A");
+
     // Re-encoding TOON as JSON can change number formatting. Use this
     // invocation's reported JSON count and measure its actual TOON bytes.
     let stderr = String::from_utf8_lossy(&output.stderr);

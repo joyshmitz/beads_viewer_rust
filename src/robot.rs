@@ -2880,7 +2880,12 @@ mod tests {
         let stats_json: Value =
             serde_json::from_str(&rendered.json_for_stats).expect("parse stats json");
         assert_eq!(stats_json["output_format"], "toon");
-        assert!(rendered.toon_for_stats.is_some());
+        let expected = json!({"output_format": "toon", "data_hash": "abc123"});
+        assert_eq!(rendered.json_for_stats, expected.to_string());
+        assert_eq!(
+            rendered.toon_for_stats.as_deref(),
+            Some(rendered.output.as_str())
+        );
     }
 
     #[test]

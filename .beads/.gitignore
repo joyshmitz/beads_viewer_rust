@@ -9,3 +9,18 @@
 # Temporary
 last-touched
 *.tmp
+
+# Local history backups
+.br_history/
+.br_history-archive/
+beads.base.jsonl
+
+# br fsqlite WAL-cert sidecars — per-machine runtime, like -wal/-shm
+*.db-wal*
+*.db-journal
+*-fsqlite-ns-gate
+*-fsqlite-ns-use
+*.vacuum-wal-cert*
+*.fsqlite-migration-state
+.br-wal-index-*/
+.br_recovery/

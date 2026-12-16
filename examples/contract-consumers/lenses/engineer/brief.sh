@@ -11,12 +11,9 @@
 set -euo pipefail
 RUNS_DIR="${1:-.bv/runs}"
 
-for f in overview.json delivery.json economics.json; do
-  if [[ ! -f "$RUNS_DIR/$f" ]]; then
-    echo "engineer-lens: $RUNS_DIR/$f missing; run .bv/examples/triad.sh first" >&2
-    exit 1
-  fi
-done
+exec 9<"$RUNS_DIR"
+flock -s 9
+python3 "$(dirname "${BASH_SOURCE[0]}")/../../contracts.py" validate "$RUNS_DIR" overview delivery
 
 OV="$RUNS_DIR/overview.json"
 DL="$RUNS_DIR/delivery.json"
@@ -28,12 +25,19 @@ printf 'graph state:\n'
 jq -r '.summary | "  open=\(.open_issues)  in_progress=\(.in_progress_issues)  blocked=\(.blocked_issues)  cycles=\(.cycle_count)"' "$OV"
 
 printf '\nnext moves (unlock coverage):\n'
-jq -r '.unlock_maximizers[] | "  \(.id)  +\(.marginal_unlocks) unlocks  — \(.title)\n    claim: \(.claim_command)"' "$OV" | head -20
+jq -r '(.unlock_maximizers // [])[:10] |
+  if length == 0 then "  no unlock recommendations"
+  else .[] | "  \(.id)  +\(.marginal_unlocks) unlocks  — \(.title)\n    claim: \(.claim_command)" end' "$OV"
 
 printf '\nflow mix (sanity check):\n'
 jq -r '.flow_distribution[] | select(.count>0) | "  \(.category): \(.count) (\(.pct)%)"' "$DL"
 
-printf '\ntop blockers by downstream reach:\n'
+if [[ ! -f "$EC" ]]; then
+  printf '\neconomics unavailable (no overlay)\n'
+  exit 0
+fi
+
+printf '\ntop open blockers by downstream reach (includes historical dependents):\n'
 jq -r '.projections.cost_of_delay[:5][] | "  \(.id)  deps=\(.dependents_count)  — \(.title)"' "$EC"
 
 printf '\nguards:\n'

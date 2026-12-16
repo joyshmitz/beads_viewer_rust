@@ -9,19 +9,12 @@
 #   examples/contract-consumers/demo.sh
 #
 # Prerequisites:
-#   - `cargo build --release --bin bvr` has produced ./target/release/bvr
+#   - BVR_BIN, ./target/release/bvr or bvr on PATH
 #   - .bv/economics.json exists (see README → Quick Start, step 2)
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
-cd "$ROOT_DIR"
-
-if [[ ! -x ./target/release/bvr ]]; then
-  echo "demo: ./target/release/bvr not found; run \`cargo build --release --bin bvr\` first" >&2
-  exit 1
-fi
 
 if [[ ! -f .bv/economics.json ]]; then
   echo "demo: .bv/economics.json missing; copy it with" >&2
@@ -35,6 +28,11 @@ section() { printf '\n==== %s ====\n\n' "$1"; }
 section "triad — regenerate cached envelopes"
 "$SCRIPT_DIR/triad.sh"
 
+# Keep the three briefs and the direct jq read on the same generation.
+exec 9<.bv/runs
+flock -s 9
+python3 "$SCRIPT_DIR/contracts.py" validate .bv/runs overview delivery economics
+
 section "engineer lens"
 "$SCRIPT_DIR/lenses/engineer/brief.sh"
 
@@ -45,4 +43,4 @@ section "investor lens"
 "$SCRIPT_DIR/lenses/investor/brief.sh"
 
 section "erp adapter (jq)"
-jq -f "$SCRIPT_DIR/lenses/erp/adapter.jq" --arg project bvr .bv/runs/economics.json
+jq -f "$SCRIPT_DIR/lenses/erp/adapter.jq" --arg project "${PWD##*/}" .bv/runs/economics.json

@@ -15,19 +15,19 @@ RUNS_DIR="${1:-.bv/runs}"
 EC="$RUNS_DIR/economics.json"
 DL="$RUNS_DIR/delivery.json"
 
-if [[ ! -f "$EC" ]]; then
-  echo "investor-lens: $EC missing; run .bv/examples/triad.sh first" >&2
-  exit 1
-fi
+exec 9<"$RUNS_DIR"
+flock -s 9
+python3 "$(dirname "${BASH_SOURCE[0]}")/../../contracts.py" validate "$RUNS_DIR" economics
 
 printf '== financial summary — %s ==\n\n' "$(jq -r '.generated_at' "$EC")"
 
+CURRENCY=$(jq -r '(.inputs.currency // "") | gsub("^\\s+|\\s+$"; "") | if length == 0 then "currency unspecified" else . end' "$EC")
 printf 'inputs (what this projection assumes):\n'
-jq -r '
+jq -r --arg currency "$CURRENCY" '
   .inputs |
-  "  hourly rate:              \(.hourly_rate) \(.currency // "USD")/hour",
+  "  hourly rate:              \(.hourly_rate) \($currency)/hour",
   "  staffed hours per day:    \(.hours_per_day)",
-  "  budget envelope:          \(.budget_envelope // "—") \(.currency // "USD")",
+  "  budget envelope:          \(.budget_envelope | if . == null then "—" else "\(.) \($currency)" end)",
   "  throughput window:        \(.throughput_window_days) days",
   "  project age:              \(.project_age_days) days",
   "  estimate coverage:        \(.estimate_coverage_pct * 100 | round)%",
@@ -35,16 +35,16 @@ jq -r '
 ' "$EC"
 
 printf '\nprojections:\n'
-jq -r '
+jq -r --arg currency "$CURRENCY" '
   .projections |
-  "  burn rate:           \(.burn_rate_per_day) /day",
+  "  burn rate:           \(.burn_rate_per_day) \($currency)/day",
   "  throughput:          \(.throughput_issues_per_day * 100 | round / 100) items/day",
-  "  cost to complete:    \(.cost_to_complete | if . == null then "—" else round end)",
+  "  cost to complete:    \(.cost_to_complete | if . == null then "—" else "\(.) \($currency)" end)",
   "  budget utilization:  \(.budget_utilization_pct | if . == null then "—" else (. * 100 | .*100|round/100 | tostring) + "%" end)"
 ' "$EC"
 
-printf '\ntop sources of economic drag (cost-of-delay by downstream reach):\n'
-jq -r '.projections.cost_of_delay[:5][] | "  \(.id)  \(.rate_per_day)/day × \(.dependents_count) dependents"' "$EC"
+printf '\nopen blockers by downstream reach (includes historical dependents):\n'
+jq -r --arg currency "$CURRENCY" '.projections.cost_of_delay[:5][] | "  \(.id)  team rate=\(.rate_per_day) \($currency)/day  dependents=\(.dependents_count)"' "$EC"
 
 printf '\nguards (data-quality flags; downstream decides severity):\n'
 jq -r '.guards | to_entries[] | "  \(.key): \(if .value then "TRIPPED" else "ok" end)"' "$EC"

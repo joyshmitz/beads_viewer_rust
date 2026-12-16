@@ -5,22 +5,21 @@
 # can consume without knowing anything about beads or bvr.
 #
 # Usage:
-#   jq -f .bv/examples/lenses/erp/adapter.jq --arg project bvr \
-#      .bv/examples/runs/economics.json
+#   jq -f examples/contract-consumers/lenses/erp/adapter.jq --arg project bvr \
+#      .bv/runs/economics.json
 #
 # Design notes:
-#   - Field names use `snake_case` plus `_usd` suffix for monetary values;
-#     currency is promoted to a top-level field so downstream doesn't have
-#     to parse strings.
+#   - Monetary values use the optional top-level currency. Missing amounts
+#     and currency labels remain null.
 #   - `data_quality.guards_tripped` is a list of strings (not a map) so
 #     ERP schema stays flat.
 #   - Nothing here interprets thresholds. "budget_utilization_fraction":
 #     0.95 is a number, not "warning". The receiving system decides.
 
 {
-  project: ($project // "unknown"),
+  project: ($ARGS.named.project // "unknown"),
   period_end: .generated_at,
-  currency: (.inputs.currency // "USD"),
+  currency: ((.inputs.currency // "") | gsub("^\\s+|\\s+$"; "") | if length == 0 then null else . end),
   metrics: {
     daily_burn: .projections.burn_rate_per_day,
     forecast_cost_to_complete: .projections.cost_to_complete,

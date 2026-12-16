@@ -9,24 +9,21 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT_DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 
 BEADS_FILE="${1:-.beads/issues.jsonl}"
 OVERLAY="${2:-.bv/economics.json}"
 OUT_DIR="${3:-.bv/audience-html}"
-RUNS_DIR=".bv/runs"
+RUNS_DIR="${BVR_RUNS_DIR:-.bv/runs}"
 
 if ! command -v python3 >/dev/null 2>&1; then
   echo "html-render: python3 is required" >&2
   exit 127
 fi
 
-cd "$ROOT_DIR"
-
 if [[ "${BVR_HTML_SKIP_TRIAD:-0}" != "1" ]]; then
-  examples/contract-consumers/triad.sh "$BEADS_FILE" "$OVERLAY" "$RUNS_DIR"
+  "$SCRIPT_DIR/../triad.sh" "$BEADS_FILE" "$OVERLAY" "$RUNS_DIR"
 fi
 
-python3 examples/contract-consumers/html/render.py \
+python3 "$SCRIPT_DIR/render.py" \
   --runs-dir "$RUNS_DIR" \
   --out-dir "$OUT_DIR"

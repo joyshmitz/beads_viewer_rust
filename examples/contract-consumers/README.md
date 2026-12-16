@@ -1,12 +1,16 @@
 # `bvr` robot-contract consumer examples
 
-This directory shows the architectural thesis that issue #12 landed on: `bvr --robot-*` primitives are **integration contracts**, and human-facing lenses and downstream integrations live downstream of them. There is no HTML renderer inside `bvr` here — every example reads the stable JSON envelopes and decides for itself how to render for its reader.
+These examples turn the fork's `bvr v0.5.0` JSON output into terminal briefs,
+HTML reports and an ERP record. The same saved inputs feed every view.
+Use `--robot-overview` or its alias `--robot-orient` for the first report.
 
 ## Layout
 
 ```
 examples/contract-consumers/
 ├── triad.sh                    # orchestrator: runs the three primitives, caches JSON
+├── contracts.py                # input selection, validation, publication and aggregation
+├── tests.py                    # regression checks with a real bvr binary
 ├── economics.sample.json       # overlay template for --robot-economics (copy to .bv/economics.json)
 ├── lenses/
 │   ├── engineer/brief.sh       # terminal brief for a developer
@@ -29,14 +33,17 @@ examples/contract-consumers/
 
 ## Quick Start
 
-All commands run from the repo root. `bvr` discovers `.beads/` under the current repo by default; pass `--beads-file <path>` to override (see main `README.md` → Input Model).
+Run from the repo root on Linux with Python 3, Bash, `jq` and `flock`.
+Use an existing fork binary. Set `BVR_BIN` to select it explicitly.
+Otherwise the scripts try `target/release/bvr` in the working directory, then
+`bvr` on PATH. The portfolio uses one binary for all projects.
 
 ```bash
-# 1. Build bvr
-cargo build --release --bin bvr
+# 1. Check that the selected binary supports the reports
+bvr --robot-schema --format json | jq '.commands | keys'
 
 # 2. Prepare the local economics overlay (one-time)
-mkdir -p .bv && cp examples/contract-consumers/economics.sample.json .bv/economics.json
+mkdir -p .bv && cp -n examples/contract-consumers/economics.sample.json .bv/economics.json
 # (edit .bv/economics.json with your own rates)
 
 # 3. Generate the triad (writes into .bv/runs/)
@@ -46,7 +53,11 @@ examples/contract-consumers/triad.sh
 examples/contract-consumers/lenses/engineer/brief.sh     # for yourself
 examples/contract-consumers/lenses/owner/brief.sh        # for a delivery lead
 examples/contract-consumers/lenses/investor/brief.sh     # for finance
-jq -f examples/contract-consumers/lenses/erp/adapter.jq --arg project bvr .bv/runs/economics.json
+(
+  flock -s 9
+  python3 examples/contract-consumers/contracts.py validate .bv/runs economics &&
+    jq -f examples/contract-consumers/lenses/erp/adapter.jq --arg project "${PWD##*/}" .bv/runs/economics.json
+) 9<.bv/runs
 
 # 5. Render static HTML lenses
 examples/contract-consumers/html/render.sh
@@ -64,7 +75,38 @@ Portfolio rollup across several repos:
 examples/contract-consumers/portfolio/rollup.sh /path/to/proj-a /path/to/proj-b /path/to/proj-c
 ```
 
-The envelopes are JSON by default; the same primitives also emit TOON via `--format toon` (see main `README.md` → Output formats) if a downstream consumer prefers that transport.
+## Reading the reports
+
+`triad.sh [issues.jsonl] [overlay.json] [output-directory]` defaults to
+`.beads/issues.jsonl`, `.bv/economics.json` and `.bv/runs`. It copies the
+JSONL once and requests JSON explicitly. A newer sibling `beads.db` or WAL
+stops the run unless a read-only `br sync --status` confirms a healthy export
+with a matching SHA-256. Use `BVR_TRIAD_ALLOW_STALE=1` only for an intentional snapshot.
+The hash alone cannot detect an edit to just the estimated minutes.
+
+The generator checks all results before publishing them. An invalid overlay or
+failed command leaves the previous reports in place. If the overlay is absent,
+the next successful run publishes only overview and delivery. The included
+terminal and HTML readers share a directory lock with the writer. Independent
+readers should take the same shared lock across all input reads.
+
+- A dash in a brief or `null` in a rollup means the forecast is unavailable.
+  A zero is a computed result. Use the guard flags to interpret the estimate.
+- `cost_of_delay[].dependents_count` includes historical dependents. Each
+  `rate_per_day` is the team rate. Do not multiply it by that count.
+- `budget_utilization_pct` is projected remaining cost divided by the budget.
+  It does not measure spending to date.
+- The portfolio retains each project's numbers. It only adds complete amounts
+  with one explicit currency. `coverage.forecast_projects` counts estimates and
+  `coverage.known_forecast_cost` is the comparable subtotal. Totals for closed
+  work require the same throughput window across all projects.
+
+The integration checks use an installed `br` and an existing `bvr` in temporary projects.
+
+```bash
+python3 -B examples/contract-consumers/tests.py -v
+examples/contract-consumers/html/tests/run.sh
+```
 
 ## What each lens does with the same facts
 
@@ -78,7 +120,10 @@ All four consumers work off the same cached envelopes (one `triad.sh` run, one s
 
 ## Sample outputs
 
-Illustrative snapshots captured on 2026-04-20 against this project's own beads corpus (one open issue at the time). Numbers drift with the corpus — re-run `demo.sh` for a current view. Full captures live in each lens directory under `sample_output.*`.
+The historical captures below and in `sample_output.*` are from 2026-04-20
+on the older fork. The 0.5.0 examples distinguish unavailable forecasts and
+unlabelled currencies and show the daily team rate separately from reach.
+Run `demo.sh` to see the current output.
 
 ### Engineer — [`lenses/engineer/sample_output.txt`](lenses/engineer/sample_output.txt)
 
@@ -228,7 +273,7 @@ Shape excerpt (full 131-line capture in the linked file):
 
 If economics or delivery had shipped as an HTML primitive inside `bvr` (as the original `AUDIENCE_EXPORT_THINKING_LOG` sketched), each of these four consumers would have to either parse HTML or maintain a parallel implementation of the same computation. Instead they all live off one payload, and the next reader — a Slack digest, a compliance archive, a CI gate — drops in without touching `bvr`.
 
-The portfolio rollup makes this explicit: N projects × `--robot-economics` becomes one aggregate through plain arithmetic over the payloads. HTML lenses do not compose that way.
+The portfolio uses delivery counts for projects with no economics overlay.
 
 ## What these examples are **not**
 
@@ -244,5 +289,5 @@ A map of where these examples can grow:
 - **Delivery lead** (owner): extend the CSS-only HTML PMO dashboard with richer nightly cron publishing.
 - **Investor / finance / board**: a PDF report from the same two files, with `overlay_hash` as the audit anchor.
 - **ERP**: a real adapter into the format that SAP S/4HANA / NetSuite / an internal OLAP system will accept.
-- **Compliance / audit**: `git checkout <ref>` followed by a re-run of `triad.sh` reconstructs state at any historical date.
+- **Compliance and audit** require saving the inputs, overlay, binary version and generated reports. A later run evaluates the time window at its own clock time.
 - **Multi-agent swarm coordinator**: reads `cost_of_delay[]` as a circuit breaker and reassigns agent workloads by unblock priority.

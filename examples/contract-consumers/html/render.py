@@ -12,6 +12,9 @@ triad used by the shell examples:
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
+from decimal import Decimal
+import fcntl
 import html
 import json
 import os
@@ -57,6 +60,8 @@ def fmt_number(value: Any, digits: int = 2) -> str:
     if isinstance(value, int):
         return str(value)
     if isinstance(value, float):
+        if 0 < abs(value) < 10 ** -digits:
+            return str(value)
         if value.is_integer():
             return str(int(value))
         return f"{value:.{digits}f}".rstrip("0").rstrip(".")
@@ -64,12 +69,8 @@ def fmt_number(value: Any, digits: int = 2) -> str:
 
 
 def currency_label(economics: dict[str, Any] | None) -> str:
-    if not economics:
-        return "USD"
-    inputs = economics.get("inputs", {})
-    if isinstance(inputs, dict):
-        return str(inputs.get("currency") or "USD")
-    return "USD"
+    inputs = (economics or {}).get("inputs", {})
+    return (inputs.get("currency") or "").strip() or "currency unspecified"
 
 
 def fmt_money(value: Any, economics: dict[str, Any] | None) -> str:
@@ -84,10 +85,12 @@ def fmt_percent_fraction(value: Any, digits: int = 2) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
     try:
-        pct = float(value) * 100
+        fraction = float(value)
     except (TypeError, ValueError):
         return str(value)
-    return f"{fmt_number(pct, digits)}%"
+    if abs(fraction) > 1e306:
+        return f"{Decimal(str(value)) * 100}%"
+    return f"{fmt_number(fraction * 100, digits)}%"
 
 
 def fmt_economic_value(key: str, value: Any, economics: dict[str, Any] | None) -> str:
@@ -123,16 +126,15 @@ def tripped_guards(economics: dict[str, Any] | None) -> list[str]:
     return [name for name, tripped in guards.items() if tripped is True]
 
 
-def data_hash_warning(docs: list[dict[str, Any] | None]) -> str:
-    # Missing hashes are ignored; this banner flags known snapshot divergence.
-    hashes = sorted({str(doc.get("data_hash")) for doc in docs if doc and doc.get("data_hash")})
-    if len(hashes) <= 1:
-        return ""
-    return (
-        '<div class="warning"><strong>data_hash mismatch:</strong> '
-        + esc(", ".join(hashes))
-        + "</div>"
-    )
+def report_warning(docs: list[dict[str, Any] | None]) -> str:
+    for field in ("data_hash", "version"):
+        values = {str(doc.get(field) or "") for doc in docs if doc is not None}
+        if "" in values or len(values) != 1:
+            labels = ", ".join(sorted(value or "(missing)" for value in values))
+            return f'<div class="warning"><strong>{field} mismatch:</strong> {esc(labels)}</div>'
+    if any(doc is not None and doc.get("schema_version") != "1" for doc in docs[1:]):
+        return '<div class="warning">Unsupported report schema</div>'
+    return ""
 
 
 def provenance(overview: dict[str, Any], delivery: dict[str, Any], economics: dict[str, Any] | None) -> str:
@@ -145,13 +147,14 @@ def provenance(overview: dict[str, Any], delivery: dict[str, Any], economics: di
         overlay = f" | overlay:{esc(economics.get('overlay_hash'))}"
     return (
         '<div class="provenance">'
-        f"project: bvr | data:{esc(data_hash)}{overlay} | "
+        f"data:{esc(data_hash)}{overlay} | "
         f"generated: {esc(generated)} | bvr {esc(version)}"
         "</div>"
     )
 
 
 def page(title: str, subtitle: str, body: str, overview: dict[str, Any], delivery: dict[str, Any], economics: dict[str, Any] | None, css: str) -> str:
+    warning = report_warning([overview, delivery, economics])
     nav = (
         '<nav class="nav">'
         '<a href="index.html">Index</a>'
@@ -178,9 +181,9 @@ def page(title: str, subtitle: str, body: str, overview: dict[str, Any], deliver
             f"<div><h1>{esc(title)}</h1><p>{esc(subtitle)}</p></div>",
             nav,
             "</header>",
-            provenance(overview, delivery, economics),
-            data_hash_warning([overview, delivery, economics]),
-            body,
+            "" if warning else provenance(overview, delivery, economics),
+            warning,
+            "Regenerate the reports together before using these figures." if warning else body,
             "</div>",
             "</body>",
             "</html>",
@@ -358,8 +361,7 @@ def render_investor(
         body = (
             '<section><h2>No economics overlay</h2>'
             f'<p class="empty">Missing {economics_path_text}. Create .bv/economics.json and run '
-            '<code>bvr --robot-economics --economics-overlay .bv/economics.json &gt; '
-            f'{economics_path_text}</code>.</p>'
+            '<code>examples/contract-consumers/triad.sh</code> to refresh all reports.</p>'
             "</section>"
             + bars("Capacity mix", delivery.get("flow_distribution", []) or [])
         )
@@ -417,6 +419,16 @@ def render_investor(
     return page("Investor lens", "Economic projection, data-quality guards, and provenance.", "".join(body), overview, delivery, economics, css)
 
 
+@contextmanager
+def directory_lock(path: Path, mode: int):
+    directory = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(directory, mode)
+        yield
+    finally:
+        os.close(directory)
+
+
 def write_atomic(path: Path, contents: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
@@ -425,10 +437,11 @@ def write_atomic(path: Path, contents: str) -> None:
 
 
 def render(runs_dir: Path, out_dir: Path, css_path: Path) -> list[Path]:
-    overview = load_json(runs_dir / "overview.json", required=True)
-    delivery = load_json(runs_dir / "delivery.json", required=True)
     economics_path = runs_dir / "economics.json"
-    economics = load_json(economics_path, required=False)
+    with directory_lock(runs_dir, fcntl.LOCK_SH):
+        overview = load_json(runs_dir / "overview.json", required=True)
+        delivery = load_json(runs_dir / "delivery.json", required=True)
+        economics = load_json(economics_path, required=False)
     assert overview is not None
     assert delivery is not None
     css = css_path.read_text(encoding="utf-8")
@@ -439,10 +452,12 @@ def render(runs_dir: Path, out_dir: Path, css_path: Path) -> list[Path]:
         "investor.html": render_investor(overview, delivery, economics, css, economics_path),
     }
     written = []
-    for name, contents in pages.items():
-        target = out_dir / name
-        write_atomic(target, contents)
-        written.append(target)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with directory_lock(out_dir, fcntl.LOCK_EX):
+        for name, contents in pages.items():
+            target = out_dir / name
+            write_atomic(target, contents)
+            written.append(target)
     return written
 
 

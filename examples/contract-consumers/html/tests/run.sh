@@ -2,6 +2,7 @@
 # Golden + smoke tests for the external HTML audience renderer.
 
 set -euo pipefail
+unset BVR_TRIAD_ALLOW_STALE BVR_HTML_SKIP_TRIAD
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HTML_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -149,6 +150,10 @@ python3 examples/contract-consumers/html/render.py \
   --out-dir "$MISMATCH/pages"
 for page in index.html engineer.html owner.html investor.html; do
   grep -Fq "data_hash mismatch" "$MISMATCH/pages/$page"
+  if grep -Fq "2400 USD" "$MISMATCH/pages/$page"; then
+    echo "html-tests: mixed snapshots produced a forecast" >&2
+    exit 1
+  fi
 done
 
 printf '{}\n' > "$STALE/.beads/issues.jsonl"
@@ -161,30 +166,18 @@ if examples/contract-consumers/triad.sh "$STALE/.beads/issues.jsonl" .bv/economi
 fi
 grep -Fq "refusing stale JSONL input" "$STALE/stderr"
 
-mkdir -p .bv
-if [[ ! -f .bv/economics.json ]]; then
-  cp examples/contract-consumers/economics.sample.json .bv/economics.json
-fi
-
-# This repo can have a newer live SQLite tracker than checked-in JSONL; the
-# smoke test intentionally exercises rendering against the checked-in snapshot.
-BVR_TRIAD_ALLOW_STALE=1 examples/contract-consumers/html/render.sh .beads/issues.jsonl .bv/economics.json "$SMOKE"
-
-mapfile -t LIVE_HASHES < <(
-  for json in .bv/runs/overview.json .bv/runs/delivery.json .bv/runs/economics.json; do
-    if [[ -f "$json" ]]; then
-      jq -r '.data_hash // empty' "$json"
-    fi
-  done | sort -u
-)
+# Keep the user's overlay, reports, and live tracker outside the smoke test.
+RUNS="$TEST_ROOT/live"
+BVR_RUNS_DIR="$RUNS" examples/contract-consumers/html/render.sh \
+  tests/testdata/minimal.jsonl examples/contract-consumers/economics.sample.json "$SMOKE"
+LIVE_HASH=$(jq -er -s '
+  map(.data_hash) | unique |
+  if length == 1 and (.[0] | type == "string" and length > 0) then .[0] else error("inconsistent hashes") end
+' "$RUNS/overview.json" "$RUNS/delivery.json" "$RUNS/economics.json")
 
 for page in index.html engineer.html owner.html investor.html; do
   test -s "$SMOKE/$page"
-  if [[ "${#LIVE_HASHES[@]}" -eq 1 ]]; then
-    grep -Fq "${LIVE_HASHES[0]}" "$SMOKE/$page"
-  else
-    grep -Fq "data_hash mismatch" "$SMOKE/$page"
-  fi
+  grep -Fq "data:$LIVE_HASH" "$SMOKE/$page"
 done
 
 echo "html-tests: ok"

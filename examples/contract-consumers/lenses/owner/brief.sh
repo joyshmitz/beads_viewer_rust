@@ -13,10 +13,9 @@ RUNS_DIR="${1:-.bv/runs}"
 DL="$RUNS_DIR/delivery.json"
 EC="$RUNS_DIR/economics.json"
 
-if [[ ! -f "$DL" ]]; then
-  echo "owner-lens: $DL missing; run .bv/examples/triad.sh first" >&2
-  exit 1
-fi
+exec 9<"$RUNS_DIR"
+flock -s 9
+python3 "$(dirname "${BASH_SOURCE[0]}")/../../contracts.py" validate "$RUNS_DIR" delivery
 
 printf '== delivery posture — %s ==\n\n' "$(jq -r '.generated_at' "$DL")"
 
@@ -30,7 +29,7 @@ printf '\nurgency cohorts:\n'
 jq -r '.urgency_profile[] | "  \(.category | ascii_upcase):  \(.pct)%  (\(.count))"' "$DL"
 
 printf '\nmilestone pressure:\n'
-PRESSURE_COUNT=$(jq '.milestone_pressure | length' "$DL" 2>/dev/null || echo 0)
+PRESSURE_COUNT=$(jq '.milestone_pressure | length' "$DL")
 if [[ "$PRESSURE_COUNT" -eq 0 ]]; then
   printf '  none (no due_date items inside window)\n'
 else
@@ -40,10 +39,10 @@ fi
 if [[ -f "$EC" ]]; then
   printf '\ndelivery-adjacent economics:\n'
   jq -r '
-    .projections |
-    "  burn rate:       \($rate)/day"      as $l1 |
-    "  throughput:      \(.throughput_issues_per_day | .*100|round/100) items/day" as $l2 |
-    "  cost to finish:  \(.cost_to_complete | round) (at current pace)" as $l3 |
-    ($l1, $l2, $l3) | .
-  ' --argjson rate "$(jq '.projections.burn_rate_per_day' "$EC")" "$EC"
+    ((.inputs.currency // "") | gsub("^\\s+|\\s+$"; "") | if length == 0 then "currency unspecified" else . end) as $currency |
+    "  burn rate:       \(.projections.burn_rate_per_day) \($currency)/day",
+    "  throughput:      \(.projections.throughput_issues_per_day | .*100|round/100) items/day",
+    "  cost to finish:  \(.projections.cost_to_complete | if . == null then "—" else "\(.) \($currency)" end)",
+    (.guards | to_entries[] | select(.value == true) | "  guard: \(.key)")
+  ' "$EC"
 fi

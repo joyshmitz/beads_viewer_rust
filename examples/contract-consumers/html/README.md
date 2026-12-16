@@ -1,8 +1,7 @@
 # HTML audience lenses
 
-This renderer turns the existing `bvr v0.2.1` robot-contract triad into a
-static HTML bundle. It does not modify `bvr`, does not call `--export-pages`,
-and does not require future `--audience` support.
+This renderer turns the fork's `bvr v0.5.0` reports into a static HTML bundle.
+The golden tests retain the older 0.2.1 fixtures.
 
 ## Inputs
 
@@ -13,24 +12,21 @@ and does not require future `--audience` support.
 `-- economics.json   # optional, but required for the full investor lens
 ```
 
-The JSON files come from:
+Generate the reports from one JSONL snapshot using an existing binary.
 
 ```bash
-bvr --robot-overview > .bv/runs/overview.json
-bvr --robot-delivery > .bv/runs/delivery.json
-bvr --robot-economics \
-  --economics-overlay .bv/economics.json \
-  > .bv/runs/economics.json
+examples/contract-consumers/triad.sh
 ```
 
 `render.sh` runs the existing `examples/contract-consumers/triad.sh` first,
 then renders HTML. Set `BVR_HTML_SKIP_TRIAD=1` to render from existing JSON.
+Set `BVR_RUNS_DIR` to read or create reports outside `.bv/runs`.
 
 ## Usage
 
 ```bash
 mkdir -p .bv
-cp examples/contract-consumers/economics.sample.json .bv/economics.json
+cp -n examples/contract-consumers/economics.sample.json .bv/economics.json
 examples/contract-consumers/html/render.sh
 ```
 
@@ -57,8 +53,8 @@ and no remote assets are used.
 - `investor.html` reads inputs, projections, cost-of-delay, guards, and
   provenance from `economics.json`, plus capacity mix from `delivery.json`.
 
-If the three envelopes have different `data_hash` values, every page renders a
-warning banner instead of silently splicing incoherent snapshots.
+Missing or inconsistent hashes or versions cause each page to show a warning
+and withhold the figures. A missing currency is labelled as unspecified.
 
 ## Tests
 
@@ -66,6 +62,5 @@ warning banner instead of silently splicing incoherent snapshots.
 examples/contract-consumers/html/tests/run.sh
 ```
 
-The test harness runs a golden fixture diff and a live smoke render against
-the current repo. It stays outside the cargo suite because this directory is a
-downstream consumer example, not core `bvr`.
+The harness compares four golden pages and runs the existing binary on a
+test fixture. It stores all generated reports in a temporary directory.

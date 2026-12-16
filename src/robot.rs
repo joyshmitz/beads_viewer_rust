@@ -854,7 +854,7 @@ fn robot_command_docs() -> BTreeMap<&'static str, CmdDoc> {
             "robot-delivery",
             CmdDoc {
                 flag: "--robot-delivery",
-                description: "Delivery posture: Reinertsen flow_distribution (Risk>Debt>Defects>Features), urgency_profile (Expedite>Fixed-Date>Intangible>Standard), and milestone_pressure. Classification only; no overlay required.",
+                description: "Delivery posture includes Reinertsen flow_distribution (Risk>Debt>Defects>Features), urgency_profile (Expedite>Fixed-Date>Intangible>Standard), and milestone_pressure for overdue work and deadlines up to window_days ahead. Only direct open blockers set is_blocked. Classification only. No overlay required.",
                 key_fields: vec![
                     "schema_version",
                     "flow_distribution",
@@ -2213,7 +2213,7 @@ pub fn generate_robot_schemas() -> RobotSchemas {
         "robot-delivery".to_string(),
         versioned_simple_command_schema(
             "Robot Delivery Output",
-            "Delivery posture: Reinertsen flow_distribution, urgency_profile, milestone_pressure. Classification only.",
+            "Delivery posture includes Reinertsen flow_distribution, urgency_profile and milestone_pressure for overdue work and deadlines up to window_days ahead. Only direct open blockers set is_blocked. Classification only.",
             serde_json::json!({
                 "generated_at": schema_prop_dt(),
                 "data_hash": schema_prop("string"),

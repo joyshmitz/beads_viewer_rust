@@ -13,8 +13,8 @@
 //! - **urgency_profile**: Expedite > Fixed-Date > Intangible > Standard
 //!   Reinertsen urgency cohorts, keyed off priority, due dates, and labels.
 //!
-//! Plus a `milestone_pressure` list built from issues that carry a
-//! `due_date`, keeping cross-surface coherence with `--robot-alerts`.
+//! `milestone_pressure` lists overdue issues and those due within the
+//! next `window_days` days. Later dates still count in the urgency profile.
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -46,10 +46,7 @@ const EXPEDITE_LABEL_TOKENS: &[&str] = &["expedite", "critical", "hotfix", "p0"]
 /// work is shippable" number stays honest.
 const INTANGIBLE_LABEL_TOKENS: &[&str] = &["intangible", "research", "spike", "explore"];
 
-/// Fixed-Date window: due dates within this many days of `now` qualify
-/// for Fixed-Date urgency. Due dates further out still count as Fixed-Date
-/// (they have a committed date); the window just drives the
-/// `milestone_pressure` surface below.
+/// Inclusive horizon for milestone pressure, in 24-hour days from `now`.
 const FIXED_DATE_PRESSURE_WINDOW_DAYS: i64 = 14;
 
 /// Flow category. Ordered by `classify_flow` precedence — not by rendering
@@ -195,20 +192,21 @@ pub fn compute_delivery(computation: DeliveryComputation<'_>) -> RobotDeliveryOu
     })
     .collect::<Vec<_>>();
 
-    // Milestone pressure: open issues with a due_date. Anchor the ordering on
-    // soonest-due (overdue items land first, positive days_until_due ascend
-    // from there) with id as tiebreaker so repeated runs produce byte-stable
-    // output for identical input.
+    // Keep all overdue work. Compare the full duration before truncating
+    // fractional days for display, then order by due date and issue ID.
     let mut milestone_pressure: Vec<MilestoneSignal> = open_issues
         .iter()
         .filter_map(|issue| {
             let due_date = issue.due_date?;
-            let days_until_due = (due_date - now).num_days();
+            let until_due = due_date - now;
+            if until_due > chrono::Duration::days(FIXED_DATE_PRESSURE_WINDOW_DAYS) {
+                return None;
+            }
             Some(MilestoneSignal {
                 id: issue.id.clone(),
                 title: issue.title.clone(),
                 due_date,
-                days_until_due,
+                days_until_due: until_due.num_days(),
                 is_overdue: due_date < now,
                 is_blocked: blocked_ids.contains(&issue.id),
             })
@@ -537,6 +535,45 @@ mod tests {
         assert!(output.milestone_pressure[1].is_blocked);
         assert_eq!(output.milestone_pressure[0].days_until_due, -3);
         assert_eq!(output.milestone_pressure[1].days_until_due, 7);
+    }
+
+    #[test]
+    fn milestone_pressure_uses_the_inclusive_instant_before_rounding_days() {
+        let now = now_fixture();
+        let due = |id: &str, offset: Duration| {
+            let mut issue = open(id, "task", 2, &[]);
+            issue.due_date = Some(now + offset);
+            issue
+        };
+        let edge = Duration::days(14);
+        let issues = [
+            due("later", edge + Duration::nanoseconds(1)),
+            due("edge", edge),
+            due("now", Duration::zero()),
+            due("just-late", -Duration::nanoseconds(1)),
+            due("overdue", -Duration::days(30)),
+        ];
+        let output = compute_delivery(DeliveryComputation {
+            issues: &issues,
+            blocked_ids: &empty_blocked(),
+            now,
+            milestone_pressure_limit: 20,
+        });
+        assert_eq!(output.window_days, 14);
+        let pressure: Vec<_> = output
+            .milestone_pressure
+            .iter()
+            .map(|m| (m.id.as_str(), m.days_until_due, m.is_overdue))
+            .collect();
+        assert_eq!(
+            pressure,
+            [
+                ("overdue", -30, true),
+                ("just-late", 0, true),
+                ("now", 0, false),
+                ("edge", 14, false),
+            ]
+        );
     }
 
     #[test]

@@ -358,6 +358,37 @@ fn e2e_robot_delivery_only_open_blockers_delay_milestones() {
 }
 
 #[test]
+fn e2e_robot_delivery_window_only_filters_milestone_pressure() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("dates.jsonl");
+    // Leave a full day on either side. The library test pins the exact instant.
+    let now = chrono::Utc::now();
+    let rows = [("later", 15), ("soon", 13)].map(|(id, days)| {
+        json!({
+            "id": id, "title": id, "status": "open", "priority": 2, "issue_type": "task",
+            "due_date": now + chrono::Duration::days(days)
+        })
+        .to_string()
+    });
+    fs::write(&path, rows.join("\n")).unwrap();
+    let output = run_robot(&["--robot-delivery"], path.to_str().unwrap());
+    assert_eq!(output["window_days"], 14);
+    let fixed = output["urgency_profile"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["category"] == "fixed_date")
+        .unwrap();
+    assert_eq!(fixed["count"], 2);
+    assert_eq!(fixed["pct"], 100.0);
+    let pressure = output["milestone_pressure"].as_array().unwrap();
+    assert_eq!(pressure.len(), 1);
+    assert_eq!(pressure[0]["id"], "soon");
+    assert_eq!(pressure[0]["is_overdue"], false);
+    assert_eq!(pressure[0]["is_blocked"], false);
+}
+
+#[test]
 fn e2e_robot_next_toon_round_trips_via_library_decoder() {
     let output = run_robot_raw(&["--robot-next", "--format", "toon"], FIXTURE);
     assert!(

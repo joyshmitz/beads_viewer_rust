@@ -190,7 +190,8 @@ pub struct Cli {
     pub economics_overlay: Option<std::path::PathBuf>,
 
     /// Emit delivery posture classification (flow mix, urgency profile,
-    /// milestone pressure). No overlay required.
+    /// milestone pressure). Pressure includes overdue work and deadlines
+    /// up to 14 days ahead. No overlay required.
     #[arg(long, action = ArgAction::SetTrue)]
     pub robot_delivery: bool,
 

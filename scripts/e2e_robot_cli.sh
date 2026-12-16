@@ -10,6 +10,9 @@
 
 set -euo pipefail
 
+# Exercise the default format unless a scenario explicitly selects another.
+unset BV_OUTPUT_FORMAT TOON_DEFAULT_FORMAT TOON_STATS
+
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
@@ -45,20 +48,22 @@ write_artifacts() {
     local replay_args=()
     local arg
     local scenario_dir="${ARTIFACT_ROOT}/${scenario}"
-    mkdir -p "$scenario_dir"
-    cp "$stdout_file" "$scenario_dir/stdout.txt"
-    cp "$stderr_file" "$scenario_dir/stderr.txt"
-    cp "$FIXTURE" "$scenario_dir/fixture.jsonl"
+    mkdir -p "$scenario_dir" || return 1
+    cp "$stdout_file" "$scenario_dir/stdout.txt" || return 1
+    cp "$stderr_file" "$scenario_dir/stderr.txt" || return 1
+    cp "$FIXTURE" "$scenario_dir/fixture.jsonl" || return 1
     for arg in "$@"; do
         replay_args+=("$(shell_quote "$arg")")
     done
-    cat > "$scenario_dir/replay.sh" <<EOF
+    cat > "$scenario_dir/replay.sh" <<EOF || return 1
 #!/usr/bin/env bash
 set -euo pipefail
+unset BV_OUTPUT_FORMAT TOON_DEFAULT_FORMAT
+export TOON_STATS=${TOON_STATS:-0}
 BVR_BIN="\${BVR_BIN:-$BVR}"
 "\$BVR_BIN" ${replay_args[*]} --beads-file "\$(dirname "\$0")/fixture.jsonl"
 EOF
-    chmod +x "$scenario_dir/replay.sh"
+    chmod +x "$scenario_dir/replay.sh" || return 1
     python3 - "$scenario" "$BVR" "$FIXTURE" "$exit_code" "$@" <<'PY' > "$scenario_dir/meta.json"
 import json
 import sys
@@ -76,15 +81,12 @@ run_capture() {
     local scenario="$1"
     shift
     local out_dir="${ARTIFACT_ROOT}/_tmp/${scenario}"
-    mkdir -p "$out_dir"
+    mkdir -p "$out_dir" || return 1
     local stdout_file="${out_dir}/stdout.txt"
     local stderr_file="${out_dir}/stderr.txt"
-    if "$BVR" "$@" --beads-file "$FIXTURE" >"$stdout_file" 2>"$stderr_file"; then
-        write_artifacts "$scenario" "$stdout_file" "$stderr_file" 0 "$@"
-        return 0
-    fi
-    local exit_code=$?
-    write_artifacts "$scenario" "$stdout_file" "$stderr_file" "$exit_code" "$@"
+    local exit_code=0
+    "$BVR" "$@" --beads-file "$FIXTURE" >"$stdout_file" 2>"$stderr_file" || exit_code=$?
+    write_artifacts "$scenario" "$stdout_file" "$stderr_file" "$exit_code" "$@" || return 1
     return "$exit_code"
 }
 
@@ -127,8 +129,8 @@ log "Binary: $BVR"
 log "Fixture: $FIXTURE"
 log "Artifacts: $ARTIFACT_ROOT"
 
-if run_capture "triage_json" --robot-triage; then
-    assert_json_field "${ARTIFACT_ROOT}/triage_json/stdout.txt" "triage.quick_ref.total_open" >/dev/null
+if run_capture "triage_json" --robot-triage &&
+    assert_json_field "${ARTIFACT_ROOT}/triage_json/stdout.txt" "triage.quick_ref.total_open" >/dev/null; then
     pass "triage_json"
 else
     fail "triage_json"
@@ -144,15 +146,15 @@ else
     fail "next_toon"
 fi
 
-if run_capture "docs_guide" --robot-docs guide; then
-    assert_json_field "${ARTIFACT_ROOT}/docs_guide/stdout.txt" "topic" >/dev/null
+if run_capture "docs_guide" --robot-docs guide &&
+    assert_json_field "${ARTIFACT_ROOT}/docs_guide/stdout.txt" "topic" >/dev/null; then
     pass "docs_guide"
 else
     fail "docs_guide"
 fi
 
-if run_capture "schema_full" --robot-schema; then
-    assert_json_field "${ARTIFACT_ROOT}/schema_full/stdout.txt" "commands" >/dev/null
+if run_capture "schema_full" --robot-schema &&
+    assert_json_field "${ARTIFACT_ROOT}/schema_full/stdout.txt" "commands" >/dev/null; then
     pass "schema_full"
 else
     fail "schema_full"
@@ -176,6 +178,7 @@ if "$BVR" --robot-diff --diff-since "$DIFF_FIXTURE" --beads-file "$FIXTURE" \
     cat > "${ARTIFACT_ROOT}/robot_diff/replay.sh" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
+unset BV_OUTPUT_FORMAT TOON_DEFAULT_FORMAT TOON_STATS
 BVR_BIN="\${BVR_BIN:-$BVR}"
 "\$BVR_BIN" --robot-diff --diff-since "\$(dirname "\$0")/diff_since.jsonl" --beads-file "\$(dirname "\$0")/fixture.jsonl"
 EOF
@@ -184,7 +187,9 @@ EOF
 import json
 import sys
 payload = json.load(open(sys.argv[1]))
-assert "diff" in payload and "from_data_hash" in payload and "to_data_hash" in payload
+required = {"diff", "from_data_hash", "to_data_hash"}
+if not isinstance(payload, dict) or not required.issubset(payload):
+    raise SystemExit("robot_diff requires diff, from_data_hash and to_data_hash")
 PY
     then
         pass "robot_diff"

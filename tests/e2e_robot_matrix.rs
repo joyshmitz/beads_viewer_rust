@@ -471,7 +471,7 @@ fn shell_replay_keeps_a_failed_fixture_relative_diff_instead_of_a_cwd_namesake()
         .output()
         .unwrap();
     assert_eq!(replay.status.code(), Some(1), "{replay:?}");
-    assert!(replay.stdout.is_empty());
+    assert_eq!(replay.stdout.as_slice(), b"");
     let captured_error = fs::read_to_string(bundle.join("stderr.txt")).unwrap();
     let message = "nonempty historical snapshot contains no valid";
     assert!(captured_error.contains(message), "{captured_error}");

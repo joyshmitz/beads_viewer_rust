@@ -36,17 +36,19 @@ snapshot_baseline() {
     if [[ "$exit_code" != 0 ]]; then
         # A failed diff has no resolved_revision. Follow bvr's project_dir_for_load_target
         # and resolve_reference_file_path so a valid cwd namesake cannot hide the error.
-        python3 - "$FIXTURE" "$DIFF_FIXTURE" "$destination" <<'PY' || return 1
+        python3 -I - "$FIXTURE" "$DIFF_FIXTURE" "$destination" <<'PY' || return 1
+import os
 from pathlib import Path
 import shutil
 import sys
 
-fixture, reference, destination = map(Path, sys.argv[1:])
-project = fixture.parent
+fixture, reference, destination = sys.argv[1:]
+project = Path(fixture).parent
 if project.name == ".beads":
     project = project.parent
-for candidate in (project / reference, reference):
-    if candidate.is_file():
+# Keep the reference literal. A trailing slash on a file is invalid.
+for candidate in (os.path.join(project, reference), reference):
+    if os.path.isfile(candidate):
         shutil.copyfile(candidate, destination)
         break
 PY
@@ -54,7 +56,7 @@ PY
     fi
     # Respect the CLI's fixture-relative file precedence. For a Git reference,
     # keep the commit bvr resolved, even when HEAD later moves.
-    revision="$(python3 -c 'import json, sys; print(json.load(sys.stdin)["resolved_revision"])' < "$stdout_file")" || return 1
+    revision="$(python3 -I -c 'import json, sys; print(json.load(sys.stdin)["resolved_revision"])' < "$stdout_file")" || return 1
     if [[ -f "$revision" && ( "$revision" == /* || "$revision" == "$DIFF_FIXTURE" ) ]]; then
         cp -- "$revision" "$destination"
     elif [[ "$revision" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
@@ -109,7 +111,7 @@ bundle="\$(CDPATH= cd -- "\$(dirname -- "\$0")" && pwd -P)"
 "\$BVR_BIN" ${replay_args[*]} --beads-file "\$bundle/fixture.jsonl"
 EOF
     chmod 700 "$scenario_dir/replay.sh" || return 1
-    python3 - "$scenario" "$BVR" "$FIXTURE" "$exit_code" "$@" <<'PY' > "$scenario_dir/meta.json"
+    python3 -I - "$scenario" "$BVR" "$FIXTURE" "$exit_code" "$@" <<'PY' > "$scenario_dir/meta.json"
 import json
 import sys
 print(json.dumps({
@@ -149,7 +151,7 @@ fail() {
 }
 
 check_payload() {
-    python3 - "$1" "$ARTIFACT_ROOT/$1" <<'PY'
+    python3 -I - "$1" "$ARTIFACT_ROOT/$1" <<'PY'
 import json
 from pathlib import Path
 import re
@@ -210,7 +212,7 @@ fi
 
 # A competing mkdir utility can report success when a different process
 # created the directory. Use one exclusive system call to claim the first run.
-ARTIFACT_ROOT="$(python3 - "$ARTIFACT_ROOT" <<'PY'
+ARTIFACT_ROOT="$(python3 -I - "$ARTIFACT_ROOT" <<'PY'
 import os
 from pathlib import Path
 import sys

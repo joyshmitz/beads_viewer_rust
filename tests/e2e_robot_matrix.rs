@@ -329,6 +329,7 @@ fn e2e_robot_delivery_only_open_blockers_delay_milestones() {
 {"id":"T","title":"Removed","status":"tombstone","priority":2,"issue_type":"task"}
 {"id":"O","title":"Active","status":"in_progress","priority":2,"issue_type":"task"}
 {"id":"P","title":"Status only","status":"blocked","priority":2,"issue_type":"task","due_date":"2000-01-01T00:00:00Z"}
+{"id":"I","title":"Blocked parent only","status":"open","priority":2,"issue_type":"task","due_date":"2000-01-01T00:00:00Z","dependencies":[{"issue_id":"I","depends_on_id":"D","type":"parent-child"}]}
 {"id":"D","title":"After active","status":"open","priority":2,"issue_type":"task","due_date":"2000-01-01T00:00:00Z","dependencies":[{"issue_id":"D","depends_on_id":"O","type":"blocks"}]}
 {"id":"B","title":"After removed","status":"open","priority":2,"issue_type":"task","due_date":"2000-01-01T00:00:00Z","dependencies":[{"issue_id":"B","depends_on_id":"T","type":"blocks"}]}
 {"id":"A","title":"After closed","status":"open","priority":2,"issue_type":"task","due_date":"2000-01-01T00:00:00Z","dependencies":[{"issue_id":"A","depends_on_id":"C","type":"blocks"}]}"#,
@@ -337,7 +338,7 @@ fn e2e_robot_delivery_only_open_blockers_delay_milestones() {
     let output = run_robot(&["--robot-delivery"], path.to_str().unwrap());
     assert_valid_envelope(&output);
     assert_eq!(output["schema_version"], "1");
-    assert_eq!(output["open_issues"], 5);
+    assert_eq!(output["open_issues"], 6);
     let pressure: Vec<_> = output["milestone_pressure"]
         .as_array()
         .unwrap()
@@ -351,9 +352,16 @@ fn e2e_robot_delivery_only_open_blockers_delay_milestones() {
             )
         })
         .collect();
+    // D is blocked directly. Its child I and the status-only issue P are not.
     assert_eq!(
         pressure,
-        [("A", false), ("B", false), ("D", true), ("P", false)]
+        [
+            ("A", false),
+            ("B", false),
+            ("D", true),
+            ("I", false),
+            ("P", false),
+        ]
     );
 }
 

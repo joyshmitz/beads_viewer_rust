@@ -11,7 +11,8 @@
 set -euo pipefail
 
 # Exercise the default format unless a scenario explicitly selects another.
-unset BV_OUTPUT_FORMAT TOON_DEFAULT_FORMAT TOON_STATS
+unset BEADS_DB BEADS_DIR BD_DB BV_DATA_SOURCE BVR_ECONOMICS_OVERLAY
+unset BV_OUTPUT_FORMAT BV_PRETTY_JSON TOON_DEFAULT_FORMAT TOON_STATS TOON_INDENT TOON_KEY_FOLDING
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -59,7 +60,7 @@ write_artifacts() {
     for arg in "$@"; do
         if [[ "$scenario" == robot_diff && "$arg" == "$DIFF_FIXTURE" ]]; then
             cp "$DIFF_FIXTURE" "$scenario_dir/diff_since.jsonl" || return 1
-            replay_args+=("\"\$(dirname \"\$0\")/diff_since.jsonl\"")
+            replay_args+=("\"\$(dirname -- \"\$0\")/diff_since.jsonl\"")
         else
             replay_args+=("$(shell_quote "$arg")")
         fi
@@ -67,10 +68,12 @@ write_artifacts() {
     cat > "$scenario_dir/replay.sh" <<EOF || return 1
 #!/usr/bin/env bash
 set -euo pipefail
-unset BV_OUTPUT_FORMAT TOON_DEFAULT_FORMAT
+unset BEADS_DB BEADS_DIR BD_DB BV_DATA_SOURCE BVR_ECONOMICS_OVERLAY
+unset BV_OUTPUT_FORMAT BV_PRETTY_JSON TOON_DEFAULT_FORMAT TOON_INDENT TOON_KEY_FOLDING
 $stats_setup
-BVR_BIN="\${BVR_BIN:-$BVR}"
-"\$BVR_BIN" ${replay_args[*]} --beads-file "\$(dirname "\$0")/fixture.jsonl"
+default_bvr=$(shell_quote "$BVR")
+BVR_BIN="\${BVR_BIN:-\$default_bvr}"
+"\$BVR_BIN" ${replay_args[*]} --beads-file "\$(dirname -- "\$0")/fixture.jsonl"
 EOF
     chmod +x "$scenario_dir/replay.sh" || return 1
     python3 - "$scenario" "$BVR" "$FIXTURE" "$exit_code" "$@" <<'PY' > "$scenario_dir/meta.json"
@@ -112,24 +115,60 @@ fail() {
     log "FAIL: $1"
 }
 
-assert_json_field() {
-    local file="$1"
-    local field="$2"
-    python3 - "$file" "$field" <<'PY'
+check_payload() {
+    python3 - "$1" "$ARTIFACT_ROOT/$1" <<'PY'
 import json
+from pathlib import Path
+import re
 import sys
-path, field = sys.argv[1], sys.argv[2]
-value = json.load(open(path))
-current = value
-for segment in field.split('.'):
-    current = current[segment]
-print(current if not isinstance(current, (dict, list)) else "ok")
+
+scenario, folder = sys.argv[1], Path(sys.argv[2])
+raw = (folder / "stdout.txt").read_text(encoding="utf-8")
+if scenario == "next_toon":
+    if not (re.search(r"^output_format: toon$", raw, re.M)
+            and re.search(r'^data_hash: (?:"[0-9a-f]{16}"|[0-9a-f]{16})$', raw, re.M)
+            and re.search(r"^(id|message): .+", raw, re.M)
+            and "savings" in (folder / "stderr.txt").read_text(encoding="utf-8")):
+        raise SystemExit("missing TOON envelope, result or statistics")
+    sys.exit(0)
+
+data = json.loads(raw)
+if scenario != "schema_full" and data["output_format"] != "json":
+    raise SystemExit("expected JSON output")
+if scenario == "triage_json":
+    count = data["triage"]["quick_ref"]["total_open"]
+    valid = type(count) is int and count >= 0
+elif scenario == "docs_guide":
+    valid = data["topic"] == "guide" and isinstance(data["guide"], dict) and data["guide"]
+elif scenario == "schema_full":
+    valid = isinstance(data["commands"]["robot-triage"], dict)
+elif scenario == "graph_dot":
+    valid = data["format"] == "dot" and re.fullmatch(r"digraph G \{.*\}\s*", data["graph"], re.S)
+elif scenario == "robot_diff":
+    valid = (isinstance(data["diff"]["summary"], dict)
+             and all(re.fullmatch(r"[0-9a-f]{16}", data[key])
+                     for key in ("from_data_hash", "to_data_hash")))
+else:
+    raise SystemExit("missing payload check for " + scenario)
+if not valid:
+    raise SystemExit("invalid " + scenario + " payload")
 PY
+}
+
+check_scenario() {
+    if run_capture "$@" && check_payload "$1"; then
+        pass "$1"
+    else
+        fail "$1"
+    fi
 }
 
 if [[ ! -x "$BVR" ]]; then
     echo "error: bvr binary not found at $BVR" >&2
     exit 1
+fi
+if [[ "$BVR" != /* ]]; then
+    BVR="$PWD/$BVR"
 fi
 
 if [[ ! -f "$FIXTURE" ]]; then
@@ -141,62 +180,12 @@ log "Binary: $BVR"
 log "Fixture: $FIXTURE"
 log "Artifacts: $ARTIFACT_ROOT"
 
-if run_capture "triage_json" --robot-triage &&
-    assert_json_field "${ARTIFACT_ROOT}/triage_json/stdout.txt" "triage.quick_ref.total_open" >/dev/null; then
-    pass "triage_json"
-else
-    fail "triage_json"
-fi
-
-if run_capture "next_toon" --robot-next --format toon &&
-    grep -qx "output_format: toon" "${ARTIFACT_ROOT}/next_toon/stdout.txt" &&
-    grep -q "savings" "${ARTIFACT_ROOT}/next_toon/stderr.txt"; then
-    pass "next_toon"
-else
-    fail "next_toon"
-fi
-
-if run_capture "docs_guide" --robot-docs guide &&
-    assert_json_field "${ARTIFACT_ROOT}/docs_guide/stdout.txt" "topic" >/dev/null; then
-    pass "docs_guide"
-else
-    fail "docs_guide"
-fi
-
-if run_capture "schema_full" --robot-schema &&
-    assert_json_field "${ARTIFACT_ROOT}/schema_full/stdout.txt" "commands" >/dev/null; then
-    pass "schema_full"
-else
-    fail "schema_full"
-fi
-
-if run_capture "graph_dot" --robot-graph --graph-format dot; then
-    if grep -q "digraph" "${ARTIFACT_ROOT}/graph_dot/stdout.txt"; then
-        pass "graph_dot"
-    else
-        fail "graph_dot"
-    fi
-else
-    fail "graph_dot"
-fi
-
-if run_capture "robot_diff" --robot-diff --diff-since "$DIFF_FIXTURE"; then
-    if python3 - "${ARTIFACT_ROOT}/robot_diff/stdout.txt" <<'PY'
-import json
-import sys
-payload = json.load(open(sys.argv[1]))
-required = {"diff", "from_data_hash", "to_data_hash"}
-if not isinstance(payload, dict) or not required.issubset(payload):
-    raise SystemExit("robot_diff requires diff, from_data_hash and to_data_hash")
-PY
-    then
-        pass "robot_diff"
-    else
-        fail "robot_diff"
-    fi
-else
-    fail "robot_diff"
-fi
+check_scenario triage_json --robot-triage
+check_scenario next_toon --robot-next --format toon
+check_scenario docs_guide --robot-docs guide
+check_scenario schema_full --robot-schema
+check_scenario graph_dot --robot-graph --graph-format dot
+check_scenario robot_diff --robot-diff --diff-since "$DIFF_FIXTURE"
 
 echo
 log "Results: $PASS passed, $FAIL failed"

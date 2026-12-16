@@ -65,6 +65,15 @@ fn args_fingerprint(args: &[String], fixture: &str) -> u64 {
     hasher.finish()
 }
 
+fn replay_input(bundle: &Path, source: &str, name: &str) -> String {
+    if let Err(error) = fs::copy(source, bundle.join(name)) {
+        eprintln!("warning: could not snapshot {source}: {error}");
+        let absolute = std::path::absolute(source).unwrap_or_else(|_| PathBuf::from(source));
+        return shell_quote(&absolute.to_string_lossy());
+    }
+    format!(r#""$bundle"/{}"#, shell_quote(name))
+}
+
 fn write_artifact_bundle(
     root: &Path,
     scenario: &str,
@@ -88,21 +97,37 @@ fn write_artifact_bundle(
         .map(|arg| shell_quote(arg))
         .collect::<Vec<String>>()
         .join(" ");
-    let binary_path =
-        std::env::var("CARGO_BIN_EXE_bvr").unwrap_or_else(|_| "target/debug/bvr".into());
+    let binary = std::env::var("CARGO_BIN_EXE_bvr").unwrap_or_else(|_| "target/debug/bvr".into());
+    let binary_path = std::path::absolute(&binary).unwrap_or_else(|_| PathBuf::from(binary));
     let fixture_snapshot_name = Path::new(fixture)
         .file_name()
         .and_then(|name| name.to_str())
-        .map_or_else(|| "fixture.jsonl".to_string(), ToString::to_string);
-    let fixture_snapshot_path = bundle_dir.join(&fixture_snapshot_name);
-    let replay_fixture = if fs::copy(fixture, &fixture_snapshot_path).is_ok() {
-        format!("$(dirname \"$0\")/{fixture_snapshot_name}")
-    } else {
-        shell_quote(fixture)
-    };
+        .filter(|name| name.ends_with(".jsonl") && *name != "diff_since.jsonl")
+        .unwrap_or("fixture.jsonl");
+    let replay_fixture = replay_input(&bundle_dir, fixture, fixture_snapshot_name);
+    let replay_args = args
+        .iter()
+        .enumerate()
+        .map(|(index, arg)| {
+            if index > 0 && args[index - 1] == "--diff-since" && Path::new(arg).is_file() {
+                replay_input(&bundle_dir, arg, "diff_since.jsonl")
+            } else {
+                shell_quote(arg)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
     let replay = format!(
-        "#!/usr/bin/env bash\nset -euo pipefail\nBVR_BIN=\"${{BVR_BIN:-{}}}\"\n\"$BVR_BIN\" {args_rendered} --beads-file {replay_fixture}\n",
-        shell_quote(&binary_path),
+        r#"#!/usr/bin/env bash
+set -euo pipefail
+unset BEADS_DB BEADS_DIR BD_DB BV_DATA_SOURCE BVR_ECONOMICS_OVERLAY
+unset BV_OUTPUT_FORMAT BV_PRETTY_JSON TOON_DEFAULT_FORMAT TOON_STATS TOON_INDENT TOON_KEY_FOLDING
+bundle="$(dirname -- "$0")"
+default_bvr={}
+BVR_BIN="${{BVR_BIN:-$default_bvr}}"
+"$BVR_BIN" {replay_args} --beads-file {replay_fixture}
+"#,
+        shell_quote(&binary_path.to_string_lossy()),
     );
     let meta = json!({
         "scenario": scenario,
@@ -257,6 +282,100 @@ fn artifact_bundle_writes_replay_stdout_stderr_and_meta() {
 // =========================================================================
 // Robot Command Matrix
 // =========================================================================
+
+#[cfg(unix)]
+#[test]
+fn shell_replay_finds_relative_binary_from_a_different_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let binary = "./bvr ' $literal";
+    let artifacts = temp.path().join("saved reports");
+    std::os::unix::fs::symlink(
+        std::env::var_os("CARGO_BIN_EXE_bvr").unwrap(),
+        temp.path().join(binary),
+    )
+    .unwrap();
+    let script = fs::canonicalize("scripts/e2e_robot_cli.sh").unwrap();
+    let result = std::process::Command::new("bash")
+        .current_dir(temp.path())
+        .arg(script)
+        .arg(binary)
+        .env_remove("BVR_BIN")
+        .env_remove("E2E_FIXTURE")
+        .env_remove("E2E_DIFF_FIXTURE")
+        .env("E2E_ARTIFACT_DIR", &artifacts)
+        .env("BV_PRETTY_JSON", "1")
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    for scenario in [
+        "triage_json",
+        "next_toon",
+        "docs_guide",
+        "schema_full",
+        "graph_dot",
+        "robot_diff",
+    ] {
+        let output = std::process::Command::new("bash")
+            .current_dir(&artifacts)
+            .arg(artifacts.join(scenario).join("replay.sh"))
+            .env_remove("BVR_BIN")
+            .env("BV_OUTPUT_FORMAT", "toon")
+            .env("BV_PRETTY_JSON", "1")
+            .env("TOON_STATS", "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "replaying {scenario}: {output:?}");
+        if scenario == "next_toon" {
+            assert_eq!(decode_toon(&output.stdout)["output_format"], "toon");
+            assert!(String::from_utf8_lossy(&output.stderr).contains("savings"));
+        } else {
+            let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert!(value.is_object());
+            assert_eq!(
+                std::str::from_utf8(&output.stdout).unwrap().lines().count(),
+                1
+            );
+            assert!(!String::from_utf8_lossy(&output.stderr).contains("[stats]"));
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn rust_replay_snapshots_both_diff_inputs_and_quotes_the_bundle_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("saved reports ' $literal");
+    let fixture = temp.path().join("current $data.jsonl");
+    fs::copy(FIXTURE, &fixture).unwrap();
+    let args = [
+        "--robot-diff",
+        "--diff-since",
+        "tests/testdata/all_closed.jsonl",
+    ]
+    .map(String::from);
+    let output = bvr()
+        .args(&args)
+        .arg("--beads-file")
+        .arg(&fixture)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    write_artifact_bundle(&root, "diff", &args, fixture.to_str().unwrap(), &output);
+    let bundle = fs::read_dir(root).unwrap().next().unwrap().unwrap().path();
+    let replayed = std::process::Command::new("bash")
+        .arg(bundle.join("command.sh"))
+        .current_dir(temp.path())
+        .env_remove("BVR_BIN")
+        .env("BV_OUTPUT_FORMAT", "toon")
+        .output()
+        .unwrap();
+    assert!(replayed.status.success(), "{replayed:?}");
+    let expected: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let replay: Value = serde_json::from_slice(&replayed.stdout).unwrap();
+    for key in ["from_data_hash", "to_data_hash"] {
+        assert_eq!(replay[key], expected[key].as_str().unwrap());
+    }
+}
 
 #[test]
 fn e2e_robot_triage() {

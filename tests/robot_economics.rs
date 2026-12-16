@@ -288,6 +288,14 @@ fn economics_overlay_missing_or_invalid_does_not_emit_projections() {
         .code(1)
         .stdout("")
         .stderr(predicates::str::contains("requires --economics-overlay"));
+    for blank in ["", "  \t "] {
+        economics_command(dir.path(), &issues)
+            .env("BVR_ECONOMICS_OVERLAY", blank)
+            .assert()
+            .code(1)
+            .stdout("")
+            .stderr(predicates::str::contains("requires --economics-overlay"));
+    }
 
     let invalid = dir.path().join("negative.json");
     fs::write(&invalid, r#"{"hourly_rate":-1,"hours_per_day":6}"#).unwrap();

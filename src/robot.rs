@@ -154,16 +154,20 @@ struct ToonEncodeOptions {
 }
 
 fn resolve_toon_encode_options() -> ToonEncodeOptions {
-    let key_folding = std::env::var("TOON_KEY_FOLDING")
-        .ok()
-        .as_deref()
+    parse_toon_encode_options(
+        std::env::var("TOON_KEY_FOLDING").ok().as_deref(),
+        std::env::var("TOON_INDENT").ok().as_deref(),
+    )
+}
+
+fn parse_toon_encode_options(folding: Option<&str>, indent: Option<&str>) -> ToonEncodeOptions {
+    let key_folding = folding
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .and_then(parse_toon_key_folding_mode);
 
-    let indent = std::env::var("TOON_INDENT")
-        .ok()
-        .map(|value| value.trim().to_string())
+    let indent = indent
+        .map(str::trim)
         .filter(|value| !value.is_empty())
         .and_then(|raw| {
             raw.parse::<usize>().map_or_else(
@@ -203,7 +207,7 @@ fn render_payload<T: Serialize>(format: OutputFormat, payload: &T) -> Result<Ren
         OutputFormat::Json => {
             set_top_level_output_format(&mut value, OutputFormat::Json);
             let json_for_stats = serde_json::to_string(&value)?;
-            let output = encode_json(&value)?;
+            let output = encode_json(&value, std::env::var("BV_PRETTY_JSON").ok().as_deref())?;
             Ok(RenderedPayload {
                 output,
                 json_for_stats,
@@ -223,8 +227,8 @@ fn render_payload<T: Serialize>(format: OutputFormat, payload: &T) -> Result<Ren
     }
 }
 
-fn encode_json(value: &Value) -> Result<String> {
-    if std::env::var("BV_PRETTY_JSON").is_ok_and(|value| value.trim() == "1") {
+fn encode_json(value: &Value, pretty: Option<&str>) -> Result<String> {
+    if pretty.is_some_and(|value| value.trim() == "1") {
         Ok(serde_json::to_string_pretty(value)?)
     } else {
         Ok(serde_json::to_string(value)?)
@@ -2844,17 +2848,25 @@ mod tests {
 
     #[test]
     fn resolve_toon_encode_options_parses_env() {
-        let opts = resolve_toon_encode_options();
-        let folding = std::env::var("TOON_KEY_FOLDING").unwrap_or_default();
-        let indent = std::env::var("TOON_INDENT").unwrap_or_default();
-        assert_eq!(
-            opts.key_folding,
-            (folding.trim() == "safe").then_some(KeyFoldingMode::Safe)
-        );
-        assert_eq!(
-            opts.indent,
-            indent.trim().parse::<usize>().ok().map(|n| n.min(16))
-        );
+        for (folding, indent, expected_folding, expected_indent) in [
+            (None, None, None, None),
+            (Some(" "), Some(""), None, None),
+            (Some("off"), Some("0"), None, Some(0)),
+            (
+                Some(" safe "),
+                Some(" 4 "),
+                Some(KeyFoldingMode::Safe),
+                Some(4),
+            ),
+            (Some("unknown"), Some("-1"), None, None),
+            (None, Some("16"), None, Some(16)),
+            (None, Some("17"), None, Some(16)),
+            (None, Some("oops"), None, None),
+        ] {
+            let opts = parse_toon_encode_options(folding, indent);
+            assert_eq!(opts.key_folding, expected_folding, "{folding:?}");
+            assert_eq!(opts.indent, expected_indent, "{indent:?}");
+        }
     }
 
     #[test]
@@ -2918,12 +2930,12 @@ mod tests {
     #[test]
     fn encode_json_respects_pretty_flag() {
         let value = json!({"a": 1, "b": 2});
-        let encoded = encode_json(&value).expect("encode json");
-        // Respect the caller's setting here. The CLI test forces both modes
-        // in separate processes without changing this test runner's environment.
-        if std::env::var("BV_PRETTY_JSON").is_ok_and(|v| v.trim() == "1") {
+        for pretty in ["1", " 1 "] {
+            let encoded = encode_json(&value, Some(pretty)).expect("encode pretty JSON");
             assert_eq!(encoded, "{\n  \"a\": 1,\n  \"b\": 2\n}");
-        } else {
+        }
+        for compact in [None, Some(""), Some("0"), Some("true"), Some("11")] {
+            let encoded = encode_json(&value, compact).expect("encode compact JSON");
             assert_eq!(encoded, r#"{"a":1,"b":2}"#);
         }
     }

@@ -555,8 +555,9 @@ mod tests {
         let issues = [
             due("later", edge + Duration::nanoseconds(1)),
             due("edge", edge),
-            due("now", Duration::zero()),
-            due("just-late", -Duration::nanoseconds(1)),
+            // Both round to zero days. Sorting by (days, id) would reverse them.
+            due("a-now", Duration::zero()),
+            due("z-just-late", -Duration::nanoseconds(1)),
             due("overdue", -Duration::days(30)),
         ];
         let output = compute_delivery(DeliveryComputation {
@@ -575,8 +576,8 @@ mod tests {
             pressure,
             [
                 ("overdue", -30, true),
-                ("just-late", 0, true),
-                ("now", 0, false),
+                ("z-just-late", 0, true),
+                ("a-now", 0, false),
                 ("edge", 14, false),
             ]
         );

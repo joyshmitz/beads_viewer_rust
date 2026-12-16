@@ -39,7 +39,11 @@ fn load_economics_overlay(
     // machine-wide default on a per-invocation basis.
     let path = cli_path
         .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("BVR_ECONOMICS_OVERLAY").map(std::path::PathBuf::from))
+        .or_else(|| {
+            std::env::var_os("BVR_ECONOMICS_OVERLAY")
+                .filter(|value| !value.to_string_lossy().trim().is_empty())
+                .map(std::path::PathBuf::from)
+        })
         .ok_or_else(|| {
             "--robot-economics requires --economics-overlay <path.json> or \
              BVR_ECONOMICS_OVERLAY to be set"
@@ -1249,7 +1253,7 @@ fn main() -> ExitCode {
             .collect();
         let output = bvr::analysis::delivery::compute_delivery(
             bvr::analysis::delivery::DeliveryComputation {
-                issues: &issues,
+                issues,
                 blocked_ids: &blocked_ids,
                 now: Utc::now(),
                 milestone_pressure_limit: cli.insight_limit.max(1),

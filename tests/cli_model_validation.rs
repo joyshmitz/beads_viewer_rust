@@ -65,13 +65,18 @@ fn run_bvr_json_with_path(flags: &[&str], beads_path: &std::path::Path) -> Value
 // Drift exit codes (--robot-drift)
 // ============================================================================
 
+fn drift_fixture(project_dir: &std::path::Path) -> PathBuf {
+    // An explicit --beads-file selects the baseline directory, even with --repo-path.
+    let beads_path = project_dir.join("minimal.jsonl");
+    let source = repo_root().join("tests/testdata/minimal.jsonl");
+    fs::copy(source, &beads_path).expect("copy fixture into isolated project dir");
+    beads_path
+}
+
 #[test]
 fn drift_without_baseline_exits_nonzero() {
-    let root = repo_root();
-    let source_beads_path = root.join("tests/testdata/minimal.jsonl");
     let tmp = tempfile::tempdir().expect("temp dir");
-    let beads_path = tmp.path().join("minimal.jsonl");
-    fs::copy(&source_beads_path, &beads_path).expect("copy fixture into isolated project dir");
+    let beads_path = drift_fixture(tmp.path());
 
     // Use an isolated project dir so no saved baseline can be discovered.
     bvr()
@@ -87,9 +92,8 @@ fn drift_without_baseline_exits_nonzero() {
 
 #[test]
 fn drift_with_saved_baseline_exits_zero() {
-    let root = repo_root();
-    let beads_path = root.join("tests/testdata/minimal.jsonl");
     let tmp = tempfile::tempdir().expect("temp dir");
+    let beads_path = drift_fixture(tmp.path());
 
     // First, save a baseline
     bvr()
@@ -103,6 +107,10 @@ fn drift_with_saved_baseline_exits_zero() {
         ])
         .assert()
         .success();
+    assert!(
+        tmp.path().join(".bv/baseline.json").is_file(),
+        "baseline must be saved inside the isolated project"
+    );
 
     // Then check drift (same data → exit 0)
     let output = bvr()
@@ -122,11 +130,9 @@ fn drift_with_saved_baseline_exits_zero() {
     let json: Value = serde_json::from_slice(&output).expect("valid JSON");
     assert!(json.get("generated_at").is_some(), "envelope present");
     // DriftResult is flattened, so has_drift/alerts are at top level
-    assert!(
-        json.get("has_drift").is_some(),
-        "drift has_drift field present"
-    );
-    assert!(json.get("alerts").is_some(), "drift alerts field present");
+    assert_eq!(json["has_drift"], false, "unchanged input has no drift");
+    assert_eq!(json["alerts"], serde_json::json!([]));
+    assert_eq!(json["exit_code"], 0);
 }
 
 #[test]

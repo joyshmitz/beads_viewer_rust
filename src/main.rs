@@ -8750,6 +8750,10 @@ fn print_profile_report(profile: &StartupProfile, recommendations: &[String]) {
 }
 
 #[cfg(test)]
+#[path = "../tests/support/discovery.rs"]
+mod discovery_fixture;
+
+#[cfg(test)]
 mod tests {
     use std::cmp::Ordering;
     use std::collections::BTreeMap;
@@ -10401,17 +10405,9 @@ mod tests {
 
     #[test]
     fn load_issues_reports_workspace_search_guidance_when_no_sources_exist() {
-        let temp = tempdir().expect("tempdir");
+        let temp = super::discovery_fixture::isolated_tempdir();
         let empty_root = temp.path().join("empty");
         fs::create_dir_all(&empty_root).expect("create empty root");
-        // The upward .beads search checks every ancestor, so a tempdir that
-        // lives inside a beads repo (remote build workers point TMPDIR at a
-        // synced checkout) legitimately finds sources and the "no sources"
-        // scenario under test never exists.
-        if empty_root.ancestors().any(|a| a.join(".beads").is_dir()) {
-            eprintln!("skipping: tempdir has a .beads ancestor that wins the upward search");
-            return;
-        }
         let _guard = CurrentDirGuard::set(&empty_root);
         let empty_arg = empty_root.to_string_lossy().to_string();
         let cli = Cli::parse_from(["bvr", "--repo-path", &empty_arg]);

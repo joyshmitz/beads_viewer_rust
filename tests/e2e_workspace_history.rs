@@ -11,6 +11,8 @@
 //!   filtering, --bead-history single-issue, zero-result cases, nested dir.
 //! - Failure: ambiguous workspace, missing beads, corrupt JSONL, invalid flags.
 
+#[path = "support/discovery.rs"]
+mod discovery_fixture;
 mod support;
 
 use std::fs;
@@ -2546,16 +2548,8 @@ fn single_repo_discovery_walks_up_from_nested_dir() {
 
 #[test]
 fn missing_beads_dir_returns_error() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = discovery_fixture::isolated_tempdir();
     let root = temp.path();
-
-    // The upward .beads search checks every ancestor, so a tempdir living
-    // inside a beads repo (remote build workers point TMPDIR at a synced
-    // checkout) finds real sources and the "missing" scenario never exists.
-    if root.ancestors().any(|a| a.join(".beads").is_dir()) {
-        eprintln!("skipping: tempdir has a .beads ancestor that wins the upward search");
-        return;
-    }
 
     // No .beads/ directory at all
     let stderr = run_failing(&["--robot-triage"], root);

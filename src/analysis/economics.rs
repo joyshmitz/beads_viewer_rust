@@ -20,7 +20,7 @@
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use crate::model::Issue;
 
@@ -156,9 +156,8 @@ pub struct EconomicsInputs {
 
 /// One entry per top open blocker, sized by `dependents_count`.
 ///
-/// Ordering is blocks_count desc — the same signal `--robot-overview`'s
-/// `top_blocker` and `--robot-insights`' `Bottlenecks` use, so consumers
-/// can cross-check.
+/// Ordered by descending graph dependent count, then ascending blocker ID.
+/// Only the blocker must be open. Its count includes historical dependents.
 #[derive(Debug, Clone, Serialize)]
 pub struct CostOfDelayEntry {
     pub id: String,
@@ -204,10 +203,9 @@ pub struct EconomicsGuards {
 pub struct EconomicsComputation<'a> {
     pub issues: &'a [Issue],
     pub overlay: &'a EconomicsOverlay,
-    /// Top bottlenecks sorted by descending `dependents_count`. Passed in so
-    /// this module does not depend on the full `Analyzer` surface — keeps
-    /// unit tests small and makes it obvious what graph state drives the
-    /// projection.
+    /// Precomputed blockers sorted by descending `dependents_count`. Entries
+    /// may come from a separate analysis. A terminal status in `issues`
+    /// overrides the supplied ranking, including before the limit is applied.
     pub bottlenecks: &'a [BottleneckRef],
     pub now: DateTime<Utc>,
     /// Cap for `cost_of_delay` entries. Matches the existing `insight_limit`
@@ -259,7 +257,17 @@ pub fn compute_economics(computation: EconomicsComputation<'_>) -> RobotEconomic
         cost_of_delay_limit,
     } = computation;
 
-    let open_issues: Vec<&Issue> = issues.iter().filter(|issue| issue.is_open_like()).collect();
+    // A caller can supply a ranking computed before a blocker was closed.
+    // Index just the candidates so the guard stays small on long histories.
+    let mut eligible_ids: HashSet<_> = bottlenecks.iter().map(|b| b.id.as_str()).collect();
+    let mut open_issues = Vec::new();
+    for issue in issues {
+        if issue.is_open_like() {
+            open_issues.push(issue);
+        } else {
+            eligible_ids.remove(issue.id.as_str());
+        }
+    }
     let open_count = open_issues.len();
     let window_days = overlay.throughput_window_days();
 
@@ -349,7 +357,7 @@ pub fn compute_economics(computation: EconomicsComputation<'_>) -> RobotEconomic
     // threshold by scope-of-block separately from $/day.
     let cost_of_delay = bottlenecks
         .iter()
-        .filter(|b| b.dependents_count > 0)
+        .filter(|b| b.dependents_count > 0 && eligible_ids.contains(b.id.as_str()))
         .take(cost_of_delay_limit)
         .map(|b| CostOfDelayEntry {
             id: b.id.clone(),
@@ -403,26 +411,26 @@ fn project_age_days(issues: &[Issue], now: DateTime<Utc>) -> i64 {
         .unwrap_or(0)
 }
 
-/// Facade hiding the construction of [`BottleneckRef`] so callers in
-/// `main.rs` do not have to reach into analyzer internals.
+/// Rank only blockers present in `open_titles`. Historical graph counts for
+/// closed or tombstoned blockers must not consume slots in the result.
 pub fn bottlenecks_from_blocks_count(
     blocks_count: &std::collections::HashMap<String, usize>,
-    title_by_id: &BTreeMap<&str, &str>,
+    open_titles: &BTreeMap<&str, &str>,
     limit: usize,
 ) -> Vec<BottleneckRef> {
-    let mut entries: Vec<(&str, &usize)> = blocks_count
+    let mut entries: Vec<_> = blocks_count
         .iter()
         .filter(|(_, count)| **count > 0)
-        .map(|(id, count)| (id.as_str(), count))
+        .filter_map(|(id, &count)| Some((id, count, *open_titles.get(id.as_str())?)))
         .collect();
-    entries.sort_by(|left, right| right.1.cmp(left.1).then_with(|| left.0.cmp(right.0)));
+    entries.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(right.0)));
     entries
         .into_iter()
         .take(limit)
-        .map(|(id, count)| BottleneckRef {
-            id: id.to_string(),
-            title: title_by_id.get(id).copied().unwrap_or("").to_string(),
-            dependents_count: *count,
+        .map(|(id, count, title)| BottleneckRef {
+            id: id.clone(),
+            title: title.to_owned(),
+            dependents_count: count,
         })
         .collect()
 }
@@ -640,6 +648,31 @@ mod tests {
     }
 
     #[test]
+    fn projection_rejects_terminal_blockers_before_limiting_precomputed_input() {
+        let now = Utc.with_ymd_and_hms(2026, 4, 20, 0, 0, 0).unwrap();
+        let issues = [
+            issue("C", " Closed ", 1, now),
+            issue("T", "TOMBSTONE", 1, now),
+            issue("A", "blocked", 1, now),
+        ];
+        let bottlenecks = [("C", 3), ("T", 2), ("A", 1)].map(|(id, count)| BottleneckRef {
+            id: id.into(),
+            title: id.into(),
+            dependents_count: count,
+        });
+        let output = compute_economics(EconomicsComputation {
+            issues: &issues,
+            overlay: &overlay_basic(),
+            bottlenecks: &bottlenecks,
+            now,
+            cost_of_delay_limit: 1,
+        });
+        let entries = output.projections.cost_of_delay;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, "A");
+    }
+
+    #[test]
     fn cost_of_delay_rate_equals_burn_rate_for_every_entry() {
         let now = Utc.with_ymd_and_hms(2026, 4, 20, 0, 0, 0).unwrap();
         let bottlenecks = vec![
@@ -806,11 +839,26 @@ mod tests {
     }
 
     #[test]
-    fn cost_of_delay_ids_match_top_bottlenecks_for_cross_surface_coherence() {
-        // cost_of_delay ordering should derive from the same blocks_count
-        // signal --robot-overview uses for top_blocker and --robot-insights
-        // uses for Bottlenecks; this test pins the invariant the GH#12
-        // regression-surface discussion called out.
+    fn bottleneck_limit_applies_only_to_known_open_blockers_with_dependents() {
+        let counts = [
+            ("missing".to_string(), 9),
+            ("Z".to_string(), 3),
+            ("B".to_string(), 1),
+            ("A".to_string(), 1),
+            ("zero".to_string(), 0),
+        ]
+        .into();
+        let titles = [("Z", "top"), ("B", "b"), ("A", "a"), ("zero", "none")].into();
+        let top = bottlenecks_from_blocks_count(&counts, &titles, 2);
+        assert_eq!(top.len(), 2);
+        assert_eq!(top[0].id, "Z");
+        assert_eq!(top[1].id, "A");
+        assert!(bottlenecks_from_blocks_count(&counts, &titles, 0).is_empty());
+        assert_eq!(bottlenecks_from_blocks_count(&counts, &titles, 10).len(), 3);
+    }
+
+    #[test]
+    fn cost_of_delay_follows_descending_blocks_count() {
         let now = Utc.with_ymd_and_hms(2026, 4, 20, 0, 0, 0).unwrap();
         let blocks_count: std::collections::HashMap<String, usize> = [
             ("TOP".to_string(), 7),

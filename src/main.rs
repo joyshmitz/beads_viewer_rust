@@ -1208,18 +1208,19 @@ fn main() -> ExitCode {
                 return ExitCode::from(1);
             }
         };
-        let title_by_id: std::collections::BTreeMap<&str, &str> = issues
+        let open_titles: std::collections::BTreeMap<&str, &str> = issues
             .iter()
+            .filter(|issue| issue.is_open_like())
             .map(|issue| (issue.id.as_str(), issue.title.as_str()))
             .collect();
         let bottlenecks = bvr::analysis::economics::bottlenecks_from_blocks_count(
             &analyzer.metrics.blocks_count,
-            &title_by_id,
+            &open_titles,
             cli.insight_limit.max(1),
         );
         let output = bvr::analysis::economics::compute_economics(
             bvr::analysis::economics::EconomicsComputation {
-                issues: &issues,
+                issues,
                 overlay: &overlay,
                 bottlenecks: &bottlenecks,
                 now: Utc::now(),

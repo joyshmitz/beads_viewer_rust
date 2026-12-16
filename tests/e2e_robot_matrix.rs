@@ -439,6 +439,47 @@ fn shell_captures_preserve_each_concurrent_run_in_a_shared_directory() {
 
 #[cfg(unix)]
 #[test]
+fn shell_replay_keeps_a_failed_fixture_relative_diff_instead_of_a_cwd_namesake() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    fs::create_dir_all(project.join(".beads")).unwrap();
+    fs::copy(FIXTURE, project.join(".beads/issues.jsonl")).unwrap();
+    fs::copy(FIXTURE, temp.path().join("old.jsonl")).unwrap();
+    let invalid = "malformed historical data\n";
+    fs::write(project.join("old.jsonl"), invalid).unwrap();
+    let result = support::fixture_process("bash")
+        .current_dir(temp.path())
+        .arg(fs::canonicalize("scripts/e2e_robot_cli.sh").unwrap())
+        .env("BVR_BIN", std::env::var_os("CARGO_BIN_EXE_bvr").unwrap())
+        .env("E2E_FIXTURE", "project/.beads/issues.jsonl")
+        .env("E2E_DIFF_FIXTURE", "old.jsonl")
+        .env("E2E_ARTIFACT_DIR", "results")
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    assert!(String::from_utf8_lossy(&result.stdout).contains("5 passed, 1 failed"));
+    let bundle = temp.path().join("results/robot_diff");
+    assert_eq!(
+        fs::read_to_string(bundle.join("diff_since.jsonl")).unwrap(),
+        invalid
+    );
+    fs::rename(project, temp.path().join("moved")).unwrap();
+    let replay = support::fixture_process("bash")
+        .current_dir(temp.path())
+        .arg("results/robot_diff/replay.sh")
+        .env_remove("BVR_BIN")
+        .output()
+        .unwrap();
+    assert_eq!(replay.status.code(), Some(1), "{replay:?}");
+    assert!(replay.stdout.is_empty());
+    let captured_error = fs::read_to_string(bundle.join("stderr.txt")).unwrap();
+    let message = "nonempty historical snapshot contains no valid";
+    assert!(captured_error.contains(message), "{captured_error}");
+    assert!(String::from_utf8_lossy(&replay.stderr).contains(message));
+}
+
+#[cfg(unix)]
+#[test]
 fn shell_replay_snapshots_a_git_revision_before_the_checkout_moves() {
     let temp = tempfile::tempdir().unwrap();
     let source = temp.path().join("source");

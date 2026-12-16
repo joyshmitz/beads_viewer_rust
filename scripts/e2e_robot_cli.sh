@@ -34,8 +34,20 @@ log() {
 snapshot_baseline() {
     local stdout_file="$1" destination="$2" exit_code="$3" revision
     if [[ "$exit_code" != 0 ]]; then
-        cp -- "$DIFF_FIXTURE" "$destination"
-        return
+        # A failed diff has no resolved_revision. Follow bvr's project_dir_for_load_target
+        # and resolve_reference_file_path so a valid cwd namesake cannot hide the error.
+        local project baseline="$DIFF_FIXTURE"
+        project="$(dirname -- "$FIXTURE")" || return 1
+        if [[ "${project##*/}" == .beads ]]; then
+            project="$(dirname -- "$project")" || return 1
+        fi
+        if [[ "$baseline" != /* && -f "$project/$baseline" ]]; then
+            baseline="$project/$baseline"
+        fi
+        if [[ -f "$baseline" ]]; then
+            cp -- "$baseline" "$destination" || return 1
+        fi
+        return 0
     fi
     # Respect the CLI's fixture-relative file precedence. For a Git reference,
     # keep the commit bvr resolved, even when HEAD later moves.
@@ -72,13 +84,15 @@ write_artifacts() {
     cp "$stderr_file" "$scenario_dir/stderr.txt" || return 1
     cp "$FIXTURE" "$scenario_dir/fixture.jsonl" || return 1
     for arg in "$@"; do
-        if [[ "$scenario" == robot_diff && "$arg" == "$DIFF_FIXTURE" && ( -f "$arg" || "$exit_code" == 0 ) ]]; then
+        if [[ "$scenario" == robot_diff && "$arg" == "$DIFF_FIXTURE" ]]; then
             snapshot_baseline "$stdout_file" "$scenario_dir/diff_since.jsonl" "$exit_code" || return 1
-            replay_args+=("\"\$bundle/diff_since.jsonl\"")
-        else
-            printf -v quoted '%q' "$arg"
-            replay_args+=("$quoted")
+            if [[ -f "$scenario_dir/diff_since.jsonl" ]]; then
+                replay_args+=("\"\$bundle/diff_since.jsonl\"")
+                continue
+            fi
         fi
+        printf -v quoted '%q' "$arg"
+        replay_args+=("$quoted")
     done
     cat > "$scenario_dir/replay.sh" <<EOF || return 1
 #!/usr/bin/env bash

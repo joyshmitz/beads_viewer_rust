@@ -2844,13 +2844,17 @@ mod tests {
 
     #[test]
     fn resolve_toon_encode_options_parses_env() {
-        // Test with default env (no TOON_* vars set in test)
         let opts = resolve_toon_encode_options();
-        // key_folding should be None unless env is set to non-"off" value
-        // indent should be None unless env is set
-        // Just verify it doesn't panic
-        let _ = opts.key_folding;
-        let _ = opts.indent;
+        let folding = std::env::var("TOON_KEY_FOLDING").unwrap_or_default();
+        let indent = std::env::var("TOON_INDENT").unwrap_or_default();
+        assert_eq!(
+            opts.key_folding,
+            (folding.trim() == "safe").then_some(KeyFoldingMode::Safe)
+        );
+        assert_eq!(
+            opts.indent,
+            indent.trim().parse::<usize>().ok().map(|n| n.min(16))
+        );
     }
 
     #[test]

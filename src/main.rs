@@ -10422,6 +10422,10 @@ mod tests {
         let error = super::load_issues(&cli).expect_err("missing sources");
         let message = error.to_string();
         assert!(message.contains("Searched for .bv/workspace.yaml"));
+        assert!(
+            message.contains("beads directory not found:"),
+            "missing single-repo cause: {message}"
+        );
         assert!(message.contains("--workspace"));
         assert!(message.contains("--beads-file"));
     }

@@ -2554,7 +2554,7 @@ fn missing_beads_dir_returns_error() {
     // No .beads/ directory at all
     let stderr = run_failing(&["--robot-triage"], root);
     assert!(
-        stderr.contains(".beads") || stderr.contains("beads"),
+        stderr.contains("beads directory not found:") && stderr.contains(".beads"),
         "should mention missing beads dir: {stderr}"
     );
 }

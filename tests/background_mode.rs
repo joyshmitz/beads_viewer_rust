@@ -1,3 +1,5 @@
+mod support;
+
 use std::fs;
 use std::path::Path;
 
@@ -15,8 +17,7 @@ fn write_test_beads(repo_dir: &Path) {
 }
 
 fn bvr_cmd(repo_dir: &Path) -> Command {
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-    let mut command = Command::new(bvr_bin);
+    let mut command = support::bvr();
     command.current_dir(repo_dir);
     command
 }

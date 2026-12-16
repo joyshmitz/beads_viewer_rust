@@ -1,3 +1,5 @@
+mod support;
+
 use std::fs;
 
 use serde_json::{Value, json};
@@ -20,7 +22,7 @@ fn economics(issues: &[Value]) -> Value {
     let rows: Vec<_> = issues.iter().map(Value::to_string).collect();
     fs::write(&data, rows.join("\n")).unwrap();
     fs::write(&overlay, r#"{"hourly_rate":100,"hours_per_day":6}"#).unwrap();
-    let output = assert_cmd::cargo::cargo_bin_cmd!("bvr")
+    let output = support::bvr()
         .current_dir(dir.path())
         .args(["--robot-economics", "--beads-file"])
         .arg(data)

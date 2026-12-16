@@ -11,24 +11,19 @@
 //!   filtering, --bead-history single-issue, zero-result cases, nested dir.
 //! - Failure: ambiguous workspace, missing beads, corrupt JSONL, invalid flags.
 
+mod support;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command as ProcessCommand;
 
 use assert_cmd::Command;
 use serde_json::Value;
+use support::bvr;
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-fn bvr_bin() -> PathBuf {
-    PathBuf::from(std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr"))
-}
-
-fn bvr() -> Command {
-    Command::new(bvr_bin())
-}
 
 fn run_json(args: &[&str], dir: &Path) -> Value {
     let output = bvr()

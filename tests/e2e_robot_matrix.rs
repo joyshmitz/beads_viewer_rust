@@ -8,9 +8,9 @@
 //!
 //! Generates per-scenario diagnostics on failure.
 
+mod support;
 mod test_utils;
 
-use assert_cmd::Command;
 use serde_json::Value;
 use serde_json::json;
 use std::collections::hash_map::DefaultHasher;
@@ -19,13 +19,9 @@ use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Output;
+use support::bvr;
 use test_utils::{JsonType, assert_valid_envelope, validate_fields, validate_type_at};
 use toon::toon_to_json;
-
-fn bvr() -> Command {
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-    Command::new(bvr_bin)
-}
 
 const FIXTURE: &str = "tests/testdata/minimal.jsonl";
 const COMPLEX_FIXTURE: &str = "tests/testdata/synthetic_complex.jsonl";
@@ -345,7 +341,16 @@ fn e2e_robot_next_toon_round_trips_via_library_decoder() {
 
 #[test]
 fn e2e_robot_next_honors_output_format_env_and_cli_override() {
+    let fallback = bvr()
+        .env("TOON_DEFAULT_FORMAT", "toon")
+        .args(["--robot-next", "--beads-file", FIXTURE])
+        .assert()
+        .success();
+    let decoded_fallback = decode_toon(&fallback.get_output().stdout);
+    assert_eq!(decoded_fallback["output_format"], "toon");
+
     let env_output = bvr()
+        .env("TOON_DEFAULT_FORMAT", "json")
         .env("BV_OUTPUT_FORMAT", "toon")
         .args(["--robot-next", "--beads-file", FIXTURE])
         .output()
@@ -362,6 +367,8 @@ fn e2e_robot_next_honors_output_format_env_and_cli_override() {
         "expected BV_OUTPUT_FORMAT=toon to emit TOON"
     );
     let decoded_env = decode_toon(&env_output.stdout);
+    assert_eq!(decoded_env["output_format"], "toon");
+    assert_eq!(decoded_env["id"], decoded_fallback["id"]);
     assert!(validate_fields(&decoded_env, &["generated_at", "data_hash"], "").is_empty());
     assert!(validate_fields(&decoded_env, &["id", "title", "score"], "").is_empty());
 
@@ -377,6 +384,8 @@ fn e2e_robot_next_honors_output_format_env_and_cli_override() {
     );
     let override_json: Value =
         serde_json::from_slice(&override_output.stdout).expect("override json payload");
+    assert_eq!(override_json["output_format"], "json");
+    assert_eq!(override_json["id"], decoded_env["id"]);
     assert!(validate_fields(&override_json, &["generated_at", "data_hash"], "").is_empty());
     assert!(validate_fields(&override_json, &["id", "title", "score"], "").is_empty());
 }

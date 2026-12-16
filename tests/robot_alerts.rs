@@ -1,11 +1,11 @@
+mod support;
+
 use std::fs;
 
-use assert_cmd::Command;
 use serde_json::Value;
 
 fn run_bvr_json_in_dir(flags: &[&str], dir: &std::path::Path) -> Value {
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-    let mut command = Command::new(bvr_bin);
+    let mut command = support::bvr();
     command.current_dir(dir);
     command.args(flags);
 

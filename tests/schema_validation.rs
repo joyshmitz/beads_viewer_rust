@@ -1,6 +1,6 @@
+mod support;
 mod test_utils;
 
-use assert_cmd::Command;
 use serde_json::Value;
 use std::path::PathBuf;
 use test_utils::{JsonType, assert_valid_version_envelope, validate_type_at};
@@ -13,8 +13,7 @@ fn run_bvr_json(flags: &[&str], beads_file: &str) -> Value {
     let root = repo_root();
     let beads_path = root.join(beads_file);
 
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-    let mut command = Command::new(bvr_bin);
+    let mut command = support::bvr();
     command.args(flags);
     command.arg("--beads-file").arg(&beads_path);
 
@@ -234,8 +233,7 @@ fn robot_burndown_has_valid_envelope() {
     // We test via the binary directly to check the envelope shape.
     let root = repo_root();
     let beads_path = root.join("tests/testdata/minimal.jsonl");
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-    let result = std::process::Command::new(&bvr_bin)
+    let result = support::bvr()
         .args(["--robot-burndown", "current", "--beads-file"])
         .arg(&beads_path)
         .output()
@@ -646,12 +644,10 @@ mod advertised_work_contract {
     use std::fmt::Write as _;
     use std::path::Path;
 
-    use assert_cmd::Command;
     use serde_json::{Value, json};
 
     fn run(dir: &Path, flags: &[&str]) -> Value {
-        let binary = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-        let output = Command::new(binary)
+        let output = super::support::bvr()
             .current_dir(dir)
             .env_remove("BEADS_DB")
             .env_remove("BEADS_DIR")

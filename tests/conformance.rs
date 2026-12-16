@@ -1,8 +1,9 @@
+mod support;
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 
-use assert_cmd::Command;
 use predicates::prelude::*;
 use pretty_assertions::assert_eq;
 use serde::Deserialize;
@@ -17,8 +18,7 @@ fn run_bvr_json(flags: &[&str], beads_file: &str) -> Value {
     let root = repo_root();
     let beads_path = root.join(beads_file);
 
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-    let mut command = Command::new(bvr_bin);
+    let mut command = support::bvr();
     command.args(flags);
     command.arg("--beads-file").arg(&beads_path);
 
@@ -30,8 +30,7 @@ fn run_bvr_json_owned(flags: &[String], beads_file: &str) -> Value {
     let root = repo_root();
     let beads_path = root.join(beads_file);
 
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-    let mut command = Command::new(bvr_bin);
+    let mut command = support::bvr();
     command.args(flags);
     command.arg("--beads-file").arg(&beads_path);
 
@@ -40,8 +39,7 @@ fn run_bvr_json_owned(flags: &[String], beads_file: &str) -> Value {
 }
 
 fn run_bvr_json_from_path(flags: &[&str], beads_path: &std::path::Path) -> Value {
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-    let mut command = Command::new(bvr_bin);
+    let mut command = support::bvr();
     command.args(flags);
     command.arg("--beads-file").arg(beads_path);
 
@@ -50,8 +48,7 @@ fn run_bvr_json_from_path(flags: &[&str], beads_path: &std::path::Path) -> Value
 }
 
 fn run_bvr_json_in_dir(flags: &[&str], dir: &std::path::Path) -> Value {
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-    let mut command = Command::new(bvr_bin);
+    let mut command = support::bvr();
     command.current_dir(dir);
     command.args(flags);
 
@@ -60,8 +57,7 @@ fn run_bvr_json_in_dir(flags: &[&str], dir: &std::path::Path) -> Value {
 }
 
 fn run_bvr_json_in_dir_owned(flags: &[String], dir: &std::path::Path) -> Value {
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-    let mut command = Command::new(bvr_bin);
+    let mut command = support::bvr();
     command.current_dir(dir);
     command.args(flags);
 
@@ -205,8 +201,7 @@ fn debug_render_cli_outputs_requested_dimensions() {
     )
     .expect("write beads");
 
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-    let mut command = Command::new(bvr_bin);
+    let mut command = support::bvr();
     command.current_dir(repo_dir);
     command.args([
         "--debug-render",
@@ -247,8 +242,7 @@ fn debug_render_cli_rejects_unknown_view() {
     )
     .expect("write beads");
 
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-    let mut command = Command::new(bvr_bin);
+    let mut command = support::bvr();
     command.current_dir(repo_dir);
     command.args(["--debug-render", "bogus"]);
 
@@ -1689,8 +1683,7 @@ fn robot_suggest_rejects_invalid_type() {
     )
     .expect("write beads");
 
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-    let mut command = Command::new(bvr_bin);
+    let mut command = support::bvr();
     command.current_dir(repo_dir);
     command.args(["--robot-suggest", "--suggest-type", "nope"]);
     command.assert().failure();
@@ -2662,11 +2655,10 @@ fn robot_metrics_adversarial_with_large_fixture() {
 
 #[test]
 fn robot_graph_dot_format_contains_expected_markers() {
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
     let root = repo_root();
     let beads_path = root.join("tests/testdata/adversarial_parity.jsonl");
 
-    let mut command = Command::new(bvr_bin);
+    let mut command = support::bvr();
     command.args(["--robot-graph", "--graph-format", "dot", "--beads-file"]);
     command.arg(&beads_path);
 
@@ -2682,11 +2674,10 @@ fn robot_graph_dot_format_contains_expected_markers() {
 
 #[test]
 fn robot_graph_mermaid_format_contains_expected_markers() {
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
     let root = repo_root();
     let beads_path = root.join("tests/testdata/adversarial_parity.jsonl");
 
-    let mut command = Command::new(bvr_bin);
+    let mut command = support::bvr();
     command.args(["--robot-graph", "--graph-format", "mermaid", "--beads-file"]);
     command.arg(&beads_path);
 
@@ -2705,13 +2696,12 @@ fn robot_graph_mermaid_format_contains_expected_markers() {
 
 #[test]
 fn export_graph_json_writes_snapshot_file() {
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
     let root = repo_root();
     let beads_path = root.join("tests/testdata/minimal.jsonl");
     let temp = tempdir().expect("tempdir");
     let export_path = temp.path().join("graph-snapshot.json");
 
-    let mut command = Command::new(bvr_bin);
+    let mut command = support::bvr();
     command.args(["--export-graph"]);
     command.arg(&export_path);
     command.args(["--beads-file"]);
@@ -2729,13 +2719,12 @@ fn export_graph_json_writes_snapshot_file() {
 
 #[test]
 fn export_graph_dot_honors_extension_title_and_preset() {
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
     let root = repo_root();
     let beads_path = root.join("tests/testdata/adversarial_parity.jsonl");
     let temp = tempdir().expect("tempdir");
     let export_path = temp.path().join("deps.dot");
 
-    let mut command = Command::new(bvr_bin);
+    let mut command = support::bvr();
     command.args(["--export-graph"]);
     command.arg(&export_path);
     command.args([
@@ -2759,13 +2748,12 @@ fn export_graph_dot_honors_extension_title_and_preset() {
 
 #[test]
 fn export_graph_mermaid_honors_extension_and_title() {
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
     let root = repo_root();
     let beads_path = root.join("tests/testdata/minimal.jsonl");
     let temp = tempdir().expect("tempdir");
     let export_path = temp.path().join("deps.mmd");
 
-    let mut command = Command::new(bvr_bin);
+    let mut command = support::bvr();
     command.args(["--export-graph"]);
     command.arg(&export_path);
     command.args(["--graph-title", "Minimal Flow", "--beads-file"]);
@@ -2781,13 +2769,12 @@ fn export_graph_mermaid_honors_extension_and_title() {
 
 #[test]
 fn export_graph_svg_honors_title_style_and_preset() {
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
     let root = repo_root();
     let beads_path = root.join("tests/testdata/adversarial_parity.jsonl");
     let temp = tempdir().expect("tempdir");
     let export_path = temp.path().join("deps.svg");
 
-    let mut command = Command::new(bvr_bin);
+    let mut command = support::bvr();
     command.args([
         "--export-graph",
         export_path.to_str().expect("export path"),
@@ -2812,14 +2799,13 @@ fn export_graph_svg_honors_title_style_and_preset() {
 
 #[test]
 fn export_graph_png_writes_png_and_style_variants_differ() {
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
     let root = repo_root();
     let beads_path = root.join("tests/testdata/adversarial_parity.jsonl");
     let temp = tempdir().expect("tempdir");
     let force_path = temp.path().join("deps-force.png");
     let grid_path = temp.path().join("deps-grid.png");
 
-    let mut force = Command::new(&bvr_bin);
+    let mut force = support::bvr();
     force.args([
         "--export-graph",
         force_path.to_str().expect("force path"),
@@ -2832,7 +2818,7 @@ fn export_graph_png_writes_png_and_style_variants_differ() {
     force.arg(&beads_path);
     force.assert().success();
 
-    let mut grid = Command::new(&bvr_bin);
+    let mut grid = support::bvr();
     grid.args([
         "--export-graph",
         grid_path.to_str().expect("grid path"),

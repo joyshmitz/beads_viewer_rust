@@ -7,6 +7,7 @@
 //! - `content_hash` / `external_ref` model serialization
 //! - Edge cases: empty input, Unicode titles, conflicting flags
 
+mod support;
 mod test_utils;
 
 use assert_cmd::Command;
@@ -15,14 +16,10 @@ use serde_json::Value;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command as ProcessCommand;
+use support::bvr;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-}
-
-fn bvr() -> Command {
-    let bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-    Command::new(bin)
 }
 
 fn run_git(dir: &std::path::Path, args: &[&str]) {
@@ -761,12 +758,11 @@ fn empty_beads_file_exits_cleanly() {
     let beads_path = root.join("tests/testdata/empty.jsonl");
 
     // Should not panic, may succeed with empty results or exit gracefully
-    let result =
-        std::process::Command::new(std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr"))
-            .args(["--robot-triage", "--beads-file"])
-            .arg(&beads_path)
-            .output()
-            .expect("run bvr");
+    let result = bvr()
+        .args(["--robot-triage", "--beads-file"])
+        .arg(&beads_path)
+        .output()
+        .expect("run bvr");
 
     // Either succeeds with empty triage or exits with informative error
     if result.status.success() {

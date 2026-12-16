@@ -7,15 +7,11 @@
 //!
 //! Each fixture must load, parse, and produce valid JSON output without panics.
 
+mod support;
 mod test_utils;
 
-use assert_cmd::Command;
 use serde_json::Value;
-
-fn bvr() -> Command {
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-    Command::new(bvr_bin)
-}
+use support::bvr;
 
 const LARGE_500: &str = "tests/testdata/stress_large_500.jsonl";
 const PATHOLOGICAL: &str = "tests/testdata/pathological_deps.jsonl";

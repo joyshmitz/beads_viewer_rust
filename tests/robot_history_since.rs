@@ -1,3 +1,5 @@
+mod support;
+
 use std::fs;
 use std::path::Path;
 use std::process::Command as ProcessCommand;
@@ -6,8 +8,7 @@ use assert_cmd::Command;
 use serde_json::Value;
 
 fn run_bvr_json_in_dir(flags: &[&str], dir: &Path) -> Value {
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-    let mut command = Command::new(bvr_bin);
+    let mut command = support::bvr();
     command.current_dir(dir);
     command.args(flags);
 
@@ -16,8 +17,7 @@ fn run_bvr_json_in_dir(flags: &[&str], dir: &Path) -> Value {
 }
 
 fn run_bvr_json_in_dir_with_env(flags: &[&str], dir: &Path, envs: &[(&str, &str)]) -> Value {
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-    let mut command = Command::new(bvr_bin);
+    let mut command = support::bvr();
     command.current_dir(dir);
     command.args(flags);
     for (key, value) in envs {
@@ -440,8 +440,7 @@ fn history_command_with_fake_git(repo: &Path, tools: &Path, script: &str) -> Com
         std::iter::once(tools.to_path_buf()).chain(std::env::split_paths(&original_path)),
     )
     .expect("child-only PATH");
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr");
-    let mut command = Command::new(bvr_bin);
+    let mut command = support::bvr();
     command
         .current_dir(repo)
         .args(["--robot-history", "--history-limit", "20"])

@@ -391,6 +391,61 @@ fn shell_replay_finds_relative_binary_from_a_different_directory() {
 
 #[cfg(unix)]
 #[test]
+fn shell_replay_snapshots_a_git_revision_before_the_checkout_moves() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("source");
+    let artifacts = temp.path().join("results");
+    fs::create_dir_all(source.join("test data")).unwrap();
+    let path = "test data/old $ prices.jsonl";
+    fs::copy("tests/testdata/all_closed.jsonl", source.join(path)).unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["add", "--", path],
+        &["commit", "-q", "-m", "previous snapshot"],
+    ] {
+        let output = support::git::command("git")
+            .current_dir(&source)
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+    }
+    fs::copy(FIXTURE, source.join(path)).unwrap();
+    let result = support::fixture_process("bash")
+        .current_dir(&source)
+        .arg(fs::canonicalize("scripts/e2e_robot_cli.sh").unwrap())
+        .env("BVR_BIN", std::env::var_os("CARGO_BIN_EXE_bvr").unwrap())
+        .env("E2E_FIXTURE", path)
+        .env("E2E_DIFF_FIXTURE", "HEAD")
+        .env("E2E_ARTIFACT_DIR", &artifacts)
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let bundle = artifacts.join("robot_diff");
+    let original: Value =
+        serde_json::from_slice(&fs::read(bundle.join("stdout.txt")).unwrap()).unwrap();
+    assert_ne!(original["from_data_hash"], original["to_data_hash"]);
+    assert_eq!(
+        fs::read(bundle.join("diff_since.jsonl")).unwrap(),
+        fs::read("tests/testdata/all_closed.jsonl").unwrap()
+    );
+    fs::rename(&source, temp.path().join("moved")).unwrap();
+    let replay = support::fixture_process("bash")
+        .current_dir(temp.path())
+        .arg(bundle.join("replay.sh"))
+        .env_remove("BVR_BIN")
+        .output()
+        .unwrap();
+    assert!(replay.status.success(), "{replay:?}");
+    let data: Value = serde_json::from_slice(&replay.stdout).unwrap();
+    assert_eq!(original["from_data_hash"], data["from_data_hash"]);
+    assert_eq!(original["to_data_hash"], data["to_data_hash"]);
+    assert_eq!(original["diff"]["summary"], data["diff"]["summary"]);
+}
+
+#[cfg(unix)]
+#[test]
 fn rust_replay_snapshots_both_diff_inputs_and_quotes_the_bundle_path() {
     let temp = tempfile::tempdir().unwrap();
     let fixture = temp.path().join("current $data.jsonl");

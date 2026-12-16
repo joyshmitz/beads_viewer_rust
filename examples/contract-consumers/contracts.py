@@ -30,6 +30,7 @@ def binary(root):
 def clean_export(path, db):
     # br can update its own sync metadata after a successful export. Only
     # accept that explanation for a verified export from this exact tracker.
+    path, db = path.absolute(), db.absolute()
     if path.name != "issues.jsonl" or path.parent.name != ".beads":
         return False
     if not db.is_file() or db.stat().st_size == 0:

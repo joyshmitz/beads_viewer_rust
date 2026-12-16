@@ -46,9 +46,9 @@ class ConsumerTests(unittest.TestCase):
             (path / ".bv/economics.json").write_text(json.dumps(settings), encoding="utf-8")
         return path
 
-    def invoke(self, *args, success=True):
+    def invoke(self, *args, success=True, cwd=None):
         result = subprocess.run(
-            args, cwd=self.work, env=self.env, capture_output=True, text=True, timeout=30
+            args, cwd=cwd or self.work, env=self.env, capture_output=True, text=True, timeout=30
         )
         self.assertEqual(result.returncode == 0, success, (args, result.stderr, result.stdout))
         return result.stdout
@@ -287,7 +287,12 @@ class ConsumerTests(unittest.TestCase):
         newer = issues.stat().st_mtime_ns + 1
         os.utime(db, ns=(newer, newer))
         self.generate(root)
+        self.invoke(TRIAD, "issues.jsonl", "../rates.json", "../relative", cwd=issues.parent)
+        relative = json.loads((root / "relative/delivery.json").read_bytes())
+        self.assertEqual(relative["open_issues"], 1)
         br("create", "--no-auto-flush", "--title", "Not yet exported", "--type", "task")
+        self.invoke(TRIAD, "issues.jsonl", "../rates.json", "../relative",
+                    cwd=issues.parent, success=False)
         self.assertEqual(self.invoke(ROLLUP, root, success=False), "")
         br("sync", "--flush-only")
         report = json.loads(self.invoke(ROLLUP, root))

@@ -6,6 +6,7 @@
 #
 # Notes:
 # - This script only runs an existing binary. Build/test with `rch` separately.
+# - E2E_DIFF_FIXTURE may be a JSONL file or a Git revision of E2E_FIXTURE.
 # - Artifacts are always preserved and grouped per scenario for later replay.
 
 set -euo pipefail
@@ -29,6 +30,24 @@ log() {
     echo "  [robot-e2e] $*"
 }
 
+snapshot_baseline() {
+    local stdout_file="$1" destination="$2" revision
+    if [[ -f "$DIFF_FIXTURE" ]]; then
+        cp -- "$DIFF_FIXTURE" "$destination"
+        return
+    fi
+    # Keep the commit bvr actually resolved, even when HEAD later moves.
+    revision="$(python3 -c 'import json, sys; print(json.load(sys.stdin)["resolved_revision"])' < "$stdout_file")" || return 1
+    if [[ "$revision" == /* && -f "$revision" ]]; then
+        cp -- "$revision" "$destination"
+    elif [[ "$revision" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
+        git -C "$(dirname -- "$FIXTURE")" cat-file blob "$revision:./$(basename -- "$FIXTURE")" > "$destination"
+    else
+        echo "error: could not snapshot diff baseline $DIFF_FIXTURE" >&2
+        return 1
+    fi
+}
+
 write_artifacts() {
     local scenario="$1"
     shift
@@ -50,8 +69,8 @@ write_artifacts() {
     cp "$stderr_file" "$scenario_dir/stderr.txt" || return 1
     cp "$FIXTURE" "$scenario_dir/fixture.jsonl" || return 1
     for arg in "$@"; do
-        if [[ "$scenario" == robot_diff && "$arg" == "$DIFF_FIXTURE" && -f "$arg" ]]; then
-            cp "$DIFF_FIXTURE" "$scenario_dir/diff_since.jsonl" || return 1
+        if [[ "$scenario" == robot_diff && "$arg" == "$DIFF_FIXTURE" && ( -f "$arg" || "$exit_code" == 0 ) ]]; then
+            snapshot_baseline "$stdout_file" "$scenario_dir/diff_since.jsonl" || return 1
             replay_args+=("\"\$(dirname -- \"\$0\")/diff_since.jsonl\"")
         else
             printf -v quoted '%q' "$arg"
@@ -163,7 +182,7 @@ fi
 if [[ "$BVR" != /* ]]; then
     BVR="$PWD/$BVR"
 fi
-if [[ "$DIFF_FIXTURE" != /* ]]; then
+if [[ -f "$DIFF_FIXTURE" && "$DIFF_FIXTURE" != /* ]]; then
     DIFF_FIXTURE="$PWD/$DIFF_FIXTURE"
 fi
 

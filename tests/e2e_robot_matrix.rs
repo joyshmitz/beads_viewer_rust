@@ -372,8 +372,20 @@ fn e2e_robot_next_honors_output_format_env_and_cli_override() {
     assert!(validate_fields(&decoded_env, &["generated_at", "data_hash"], "").is_empty());
     assert!(validate_fields(&decoded_env, &["id", "title", "score"], "").is_empty());
 
+    let json_env = bvr()
+        .env("TOON_DEFAULT_FORMAT", "toon")
+        .env("BV_OUTPUT_FORMAT", "json")
+        .args(["--robot-next", "--beads-file", FIXTURE])
+        .assert()
+        .success();
+    let preferred: Value =
+        serde_json::from_slice(&json_env.get_output().stdout).expect("BV_OUTPUT_FORMAT wins");
+    assert_eq!(preferred["output_format"], "json");
+    assert_eq!(preferred["id"], decoded_env["id"]);
+
     let override_output = bvr()
         .env("BV_OUTPUT_FORMAT", "toon")
+        .env("TOON_DEFAULT_FORMAT", "toon")
         .args(["--robot-next", "--format", "json", "--beads-file", FIXTURE])
         .output()
         .expect("run explicit json override");

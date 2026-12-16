@@ -64,7 +64,9 @@ fn run_bvr_json_with_path(flags: &[&str], beads_path: &std::path::Path) -> Value
 
 fn drift_fixture(project_dir: &std::path::Path) -> PathBuf {
     // An explicit --beads-file selects the baseline directory, even with --repo-path.
-    let beads_path = project_dir.join("minimal.jsonl");
+    let input = project_dir.join("input");
+    fs::create_dir(&input).expect("create isolated input directory");
+    let beads_path = input.join("minimal.jsonl");
     let source = repo_root().join("tests/testdata/minimal.jsonl");
     fs::copy(source, &beads_path).expect("copy fixture into isolated project dir");
     beads_path
@@ -105,8 +107,12 @@ fn drift_with_saved_baseline_exits_zero() {
         .assert()
         .success();
     assert!(
-        tmp.path().join(".bv/baseline.json").is_file(),
-        "baseline must be saved inside the isolated project"
+        tmp.path().join("input/.bv/baseline.json").is_file(),
+        "baseline must be saved under the explicit input directory"
+    );
+    assert!(
+        !tmp.path().join(".bv/baseline.json").exists(),
+        "--repo-path must not receive the input's baseline"
     );
 
     // Then check drift (same data → exit 0)

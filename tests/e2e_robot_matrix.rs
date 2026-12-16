@@ -320,6 +320,44 @@ fn e2e_robot_orient_matches_overview_and_keeps_distinct_fronts() {
 }
 
 #[test]
+fn e2e_robot_delivery_only_open_blockers_delay_milestones() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("blockers.jsonl");
+    fs::write(
+        &path,
+        r#"{"id":"C","title":"Done","status":"closed","priority":2,"issue_type":"task"}
+{"id":"T","title":"Removed","status":"tombstone","priority":2,"issue_type":"task"}
+{"id":"O","title":"Active","status":"in_progress","priority":2,"issue_type":"task"}
+{"id":"P","title":"Status only","status":"blocked","priority":2,"issue_type":"task","due_date":"2000-01-01T00:00:00Z"}
+{"id":"D","title":"After active","status":"open","priority":2,"issue_type":"task","due_date":"2000-01-01T00:00:00Z","dependencies":[{"issue_id":"D","depends_on_id":"O","type":"blocks"}]}
+{"id":"B","title":"After removed","status":"open","priority":2,"issue_type":"task","due_date":"2000-01-01T00:00:00Z","dependencies":[{"issue_id":"B","depends_on_id":"T","type":"blocks"}]}
+{"id":"A","title":"After closed","status":"open","priority":2,"issue_type":"task","due_date":"2000-01-01T00:00:00Z","dependencies":[{"issue_id":"A","depends_on_id":"C","type":"blocks"}]}"#,
+    )
+    .unwrap();
+    let output = run_robot(&["--robot-delivery"], path.to_str().unwrap());
+    assert_valid_envelope(&output);
+    assert_eq!(output["schema_version"], "1");
+    assert_eq!(output["open_issues"], 5);
+    let pressure: Vec<_> = output["milestone_pressure"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| {
+            assert_eq!(m["is_overdue"], true);
+            assert!(m["days_until_due"].as_i64().unwrap() < 0);
+            (
+                m["id"].as_str().unwrap(),
+                m["is_blocked"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        pressure,
+        [("A", false), ("B", false), ("D", true), ("P", false)]
+    );
+}
+
+#[test]
 fn e2e_robot_next_toon_round_trips_via_library_decoder() {
     let output = run_robot_raw(&["--robot-next", "--format", "toon"], FIXTURE);
     assert!(

@@ -1237,20 +1237,13 @@ fn main() -> ExitCode {
     }
 
     if cli.robot_delivery {
-        // Build the set of issue IDs that have at least one open blocker, so
-        // delivery's milestone_pressure.is_blocked flag is coherent with the
-        // --robot-alerts / --robot-plan blocker sense.
+        // Match --robot-plan's count of issues with direct open blockers.
         let blocked_ids: std::collections::HashSet<String> = issues
             .iter()
-            .filter(|issue| issue.is_open_like())
-            .filter_map(|issue| {
-                let blockers = analyzer.graph.blockers(&issue.id);
-                if blockers.is_empty() {
-                    None
-                } else {
-                    Some(issue.id.clone())
-                }
+            .filter(|issue| {
+                issue.is_open_like() && !analyzer.graph.open_blockers(&issue.id).is_empty()
             })
+            .map(|issue| issue.id.clone())
             .collect();
         let output = bvr::analysis::delivery::compute_delivery(
             bvr::analysis::delivery::DeliveryComputation {

@@ -2,13 +2,14 @@ use std::path::PathBuf;
 
 const SOURCE_ENV: [&str; 4] = ["BEADS_DB", "BEADS_DIR", "BD_DB", "BV_DATA_SOURCE"];
 
+#[must_use]
 pub fn has_source_override() -> bool {
     SOURCE_ENV.iter().any(|key| std::env::var_os(key).is_some())
 }
 
-/// Library and binary unit tests run in-process, so changing their environment
-/// would affect unrelated parallel tests. When an override is present, run
-/// this one test body in a fresh libtest child before creating any fixtures.
+/// Run one test with default sources, before creating any fixtures.
+///
+/// Changing the parent environment would affect unrelated parallel tests.
 #[track_caller]
 pub fn run_with_default_sources() {
     let current = std::thread::current();

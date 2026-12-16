@@ -372,7 +372,10 @@ impl GitHistoryScan {
     }
 
     fn command(&self, repo_root: &Path) -> Command {
+        #[cfg(not(test))]
         let mut command = Command::new(&self.git_program);
+        #[cfg(test)]
+        let mut command = crate::git_fixture::command(&self.git_program);
         command
             .arg("--no-pager")
             .arg("--literal-pathspecs")
@@ -2295,7 +2298,7 @@ mod tests {
     use super::*;
 
     fn run_history_git(repo: &Path, args: &[&str], date: &str) -> String {
-        let output = Command::new("git")
+        let output = crate::git_fixture::command("git")
             .arg("-C")
             .arg(repo)
             .args([

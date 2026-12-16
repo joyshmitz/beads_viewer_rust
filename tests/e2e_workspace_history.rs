@@ -63,7 +63,7 @@ fn run_failing(args: &[&str], dir: &Path) -> String {
 }
 
 fn run_git(dir: &Path, args: &[&str], date: Option<&str>) {
-    let mut cmd = ProcessCommand::new("git");
+    let mut cmd = support::git::command("git");
     cmd.current_dir(dir);
     // Isolate the test repository from the user's git configuration: a user
     // ignore file (e.g. one listing `.bv/`) would make `git add .bv` fail.
@@ -1652,7 +1652,7 @@ mod historical_snapshot_integrity {
             .expect("current issue");
             commit(root, "current objects");
 
-            let output = ProcessCommand::new("git")
+            let output = crate::support::git::command("git")
                 .current_dir(root)
                 .args(["rev-parse", &format!("HEAD~1:{path}")])
                 .output()
@@ -1762,7 +1762,7 @@ mod historical_snapshot_integrity {
             commit(&repo, "latest commit");
         }
         let repo = root.join("bad");
-        let output = ProcessCommand::new("git")
+        let output = crate::support::git::command("git")
             .current_dir(&repo)
             .args(["rev-parse", "HEAD~1"])
             .output()

@@ -2,7 +2,6 @@ mod support;
 
 use std::fs;
 use std::path::Path;
-use std::process::Command as ProcessCommand;
 
 use serde_json::Value;
 
@@ -16,7 +15,7 @@ fn run_bvr_json_in_dir(flags: &[&str], dir: &Path) -> Value {
 }
 
 fn run_git(repo_dir: &Path, args: &[&str], date: Option<&str>) {
-    let mut command = ProcessCommand::new("git");
+    let mut command = support::git::command("git");
     command.current_dir(repo_dir);
     command.args(args);
     command.env("GIT_AUTHOR_NAME", "Test");

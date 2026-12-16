@@ -1014,7 +1014,7 @@ fn robot_history_correlates_git_commits_and_paths() {
     fs::create_dir_all(repo_dir.join("pkg")).expect("mkdir pkg");
 
     let run_git = |args: &[&str]| {
-        let mut command = std::process::Command::new("git");
+        let mut command = crate::support::git::command("git");
         command.current_dir(repo_dir);
         command.args(args);
         command.env("GIT_AUTHOR_NAME", "Test");

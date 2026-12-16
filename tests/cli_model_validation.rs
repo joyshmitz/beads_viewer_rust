@@ -15,7 +15,6 @@ use bvr::analysis::drift::{Baseline, BaselineGraphStats, BaselineTopMetrics};
 use serde_json::Value;
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command as ProcessCommand;
 use support::bvr;
 
 fn repo_root() -> PathBuf {
@@ -23,7 +22,7 @@ fn repo_root() -> PathBuf {
 }
 
 fn run_git(dir: &std::path::Path, args: &[&str]) {
-    let output = ProcessCommand::new("git")
+    let output = support::git::command("git")
         .current_dir(dir)
         .args(args)
         .env("GIT_AUTHOR_NAME", "Test")
@@ -2007,7 +2006,7 @@ fn export_template_bounds_reject_allocation_attacks_without_overwriting_report()
         // Keep this regression safe even if the unbounded implementation is
         // accidentally restored. No core dumps, >256 MiB allocations, or
         // indefinitely running child processes are permitted by the harness.
-        let output = Command::new("sh")
+        let output = Command::from_std(support::fixture_process("sh"))
             .args([
                 "-c",
                 "ulimit -v 262144 && ulimit -t 3 && ulimit -c 0 && exec \"$@\"",

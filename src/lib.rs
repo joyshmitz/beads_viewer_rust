@@ -10,6 +10,10 @@
 #![allow(clippy::suboptimal_flops)]
 #![allow(clippy::too_many_lines)]
 
+#[cfg(test)]
+#[path = "../tests/support/git.rs"]
+pub(crate) mod git_fixture;
+
 pub mod agents;
 pub mod analysis;
 pub mod cli;

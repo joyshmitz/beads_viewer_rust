@@ -7241,7 +7241,11 @@ impl BvrApp {
             .repo_root
             .clone()
             .or_else(|| std::env::current_dir().ok())?;
-        let remote_url = std::process::Command::new("git")
+        #[cfg(not(test))]
+        let mut git = std::process::Command::new("git");
+        #[cfg(test)]
+        let mut git = crate::git_fixture::command("git");
+        let remote_url = git
             .args(["config", "--get", "remote.origin.url"])
             .current_dir(&repo_root)
             .output()
@@ -17249,7 +17253,11 @@ impl BvrApp {
         // Find beads file candidates
         let candidates = [".beads/issues.jsonl", ".beads/beads.jsonl"];
         for candidate in &candidates {
-            let output = std::process::Command::new("git")
+            #[cfg(not(test))]
+            let mut git = std::process::Command::new("git");
+            #[cfg(test)]
+            let mut git = crate::git_fixture::command("git");
+            let output = git
                 .args([
                     "-C",
                     &repo_root_str,
@@ -24131,7 +24139,7 @@ mod tests {
                 "Record the initial bead",
             ],
         ] {
-            let output = std::process::Command::new("git")
+            let output = crate::git_fixture::command("git")
                 .args(&args)
                 .current_dir(repo.path())
                 .output()
@@ -29535,17 +29543,7 @@ mod tests {
         let mut app = history_app_with_git_cache(HistoryViewMode::Bead, 0);
         app.mode = ViewMode::History;
         app.focus = FocusPane::Detail;
-        let temp = tempfile::tempdir().expect("temp git dir");
-        std::process::Command::new("git")
-            .args(["init"])
-            .current_dir(temp.path())
-            .output()
-            .expect("init git repo");
-        std::process::Command::new("git")
-            .args(["remote", "add", "origin", "https://github.com/org/repo.git"])
-            .current_dir(temp.path())
-            .output()
-            .expect("add git remote");
+        let temp = init_temp_repo_with_remote("https://github.com/org/repo.git");
         app.repo_root = Some(temp.path().to_path_buf());
         let (x, y) = detail_link_click_point(&app, 120, 40).expect("history link point");
 
@@ -29563,17 +29561,7 @@ mod tests {
         let mut app = history_app_with_git_cache(HistoryViewMode::Bead, 0);
         app.mode = ViewMode::History;
         app.focus = FocusPane::Detail;
-        let temp = tempfile::tempdir().expect("temp git dir");
-        std::process::Command::new("git")
-            .args(["init"])
-            .current_dir(temp.path())
-            .output()
-            .expect("init git repo");
-        std::process::Command::new("git")
-            .args(["remote", "add", "origin", "https://github.com/org/repo.git"])
-            .current_dir(temp.path())
-            .output()
-            .expect("add git remote");
+        let temp = init_temp_repo_with_remote("https://github.com/org/repo.git");
         app.repo_root = Some(temp.path().to_path_buf());
         let (x, y) = detail_link_click_point(&app, 120, 40).expect("history link point");
 
@@ -29591,17 +29579,7 @@ mod tests {
         let mut app = history_app_with_git_cache(HistoryViewMode::Bead, 0);
         app.mode = ViewMode::History;
         app.focus = FocusPane::Detail;
-        let temp = tempfile::tempdir().expect("temp git dir");
-        std::process::Command::new("git")
-            .args(["init"])
-            .current_dir(temp.path())
-            .output()
-            .expect("init git repo");
-        std::process::Command::new("git")
-            .args(["remote", "add", "origin", "https://github.com/org/repo.git"])
-            .current_dir(temp.path())
-            .output()
-            .expect("add git remote");
+        let temp = init_temp_repo_with_remote("https://github.com/org/repo.git");
         app.repo_root = Some(temp.path().to_path_buf());
         let (x, y) = detail_non_link_click_point(&app, 120, 40).expect("non-link history point");
 
@@ -30531,14 +30509,14 @@ mod tests {
 
     fn init_temp_repo_with_remote(remote: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("tempdir");
-        let status = std::process::Command::new("git")
+        let status = crate::git_fixture::command("git")
             .args(["init", "-q"])
             .current_dir(dir.path())
             .status()
             .expect("git init");
         assert!(status.success(), "git init should succeed");
 
-        let status = std::process::Command::new("git")
+        let status = crate::git_fixture::command("git")
             .args(["remote", "add", "origin", remote])
             .current_dir(dir.path())
             .status()

@@ -1,10 +1,7 @@
-use assert_cmd::Command;
-use predicates::prelude::*;
+mod support;
 
-fn bvr_command() -> Command {
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-    Command::new(bvr_bin)
-}
+use predicates::prelude::*;
+use support::bvr as bvr_command;
 
 #[test]
 fn check_update_prints_remediation_and_succeeds() {

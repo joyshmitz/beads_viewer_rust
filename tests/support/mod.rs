@@ -1,10 +1,10 @@
 use std::process::Command;
 
-/// A fixture, not the developer's tracker or output settings, supplies the
-/// defaults. Tests of precedence set their overrides on this child afterwards.
-pub fn bvr_process() -> Command {
-    let binary = std::env::var_os("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr");
-    let mut command = Command::new(binary);
+pub mod git;
+
+/// Start with fixture defaults. Tests of precedence set overrides afterwards.
+pub fn fixture_process(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = git::command(program);
     for key in [
         "BEADS_DB",
         "BEADS_DIR",
@@ -21,6 +21,10 @@ pub fn bvr_process() -> Command {
         command.env_remove(key);
     }
     command
+}
+
+pub fn bvr_process() -> Command {
+    fixture_process(std::env::var_os("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr"))
 }
 
 pub fn bvr() -> assert_cmd::Command {

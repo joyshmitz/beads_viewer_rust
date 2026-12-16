@@ -4091,10 +4091,22 @@ fn load_issues_from_git_relative_path(
 const HISTORICAL_SNAPSHOT_MAX_BYTES: u64 = 128 * 1024 * 1024;
 const HISTORICAL_METADATA_MAX_BYTES: u64 = 1024 * 1024;
 
+#[cfg(test)]
+#[path = "../tests/support/git.rs"]
+mod git_fixture;
+
+fn git_command() -> Command {
+    #[cfg(test)]
+    let command = git_fixture::command("git");
+    #[cfg(not(test))]
+    let command = Command::new("git");
+    command
+}
+
 fn resolve_historical_commit(repo_root: &Path, revision: &str) -> bvr::Result<Option<String>> {
     // Pin the revision once so metadata and its declared snapshot cannot come
     // from different commits when a branch advances during the load.
-    let output = Command::new("git")
+    let output = git_command()
         .env("GIT_NO_LAZY_FETCH", "1")
         .arg("-C")
         .arg(repo_root)
@@ -4112,7 +4124,7 @@ fn resolve_historical_commit(repo_root: &Path, revision: &str) -> bvr::Result<Op
                 String::from_utf8_lossy(&output.stderr).trim()
             )));
         }
-        let named = Command::new("git")
+        let named = git_command()
             .env("GIT_NO_LAZY_FETCH", "1")
             .arg("-C")
             .arg(repo_root)
@@ -4160,7 +4172,7 @@ fn read_historical_blob(
 
     // Request raw blob bytes, without pretty-printing a tree or invoking a
     // worktree filter. Bound the actual read as well as Git's reported size.
-    let mut child = Command::new("git")
+    let mut child = git_command()
         .env("GIT_NO_LAZY_FETCH", "1")
         .arg("-C")
         .arg(repo_root)
@@ -4198,7 +4210,7 @@ fn historical_jsonl_skip_file_name(file_name: &str) -> bool {
 }
 
 fn git_blob_size(repo_root: &Path, object_spec: &str) -> bvr::Result<Option<u64>> {
-    let output = Command::new("git")
+    let output = git_command()
         .env("GIT_NO_LAZY_FETCH", "1")
         .arg("-C")
         .arg(repo_root)
@@ -4216,7 +4228,7 @@ fn git_blob_size(repo_root: &Path, object_spec: &str) -> bvr::Result<Option<u64>
                 "invalid historical Git object specification: {object_spec}"
             ))
         })?;
-        let entry = Command::new("git")
+        let entry = git_command()
             .env("GIT_NO_LAZY_FETCH", "1")
             .arg("--literal-pathspecs")
             .arg("-C")
@@ -4291,7 +4303,7 @@ fn resolve_historical_jsonl_relative_path(
     if git_blob_size(repo_root, &directory_spec)?.is_none() {
         return Ok(None);
     }
-    let output = Command::new("git")
+    let output = git_command()
         .env("GIT_NO_LAZY_FETCH", "1")
         .arg("-C")
         .arg(repo_root)
@@ -4723,7 +4735,7 @@ fn resolve_diff_revision(cli: &Cli, reference: &str) -> String {
         return reference.to_string();
     };
 
-    let output = Command::new("git")
+    let output = git_command()
         .arg("-C")
         .arg(&repo_root)
         .arg("rev-parse")
@@ -5082,7 +5094,7 @@ fn resolve_repo_root(cli: &Cli) -> Option<PathBuf> {
 }
 
 fn resolve_git_toplevel(path: &Path) -> Option<PathBuf> {
-    let output = Command::new("git")
+    let output = git_command()
         .arg("-C")
         .arg(path)
         .arg("rev-parse")
@@ -5344,7 +5356,7 @@ fn compute_sprint_scope_changes(
     let until = if end_date > now { now } else { end_date };
     let sprint_file = format!(".beads/{}", loader::SPRINTS_FILE_NAME);
 
-    let mut command = Command::new("git");
+    let mut command = git_command();
     command
         .arg("-C")
         .arg(repo_root)
@@ -8758,7 +8770,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::process::{Command, ExitCode};
+    use std::process::ExitCode;
     use std::sync::{Mutex, MutexGuard, OnceLock};
 
     use bvr::analysis::git_history::{
@@ -9311,7 +9323,7 @@ mod tests {
     }
 
     fn run_git(dir: &Path, args: &[&str]) {
-        let output = Command::new("git")
+        let output = super::git_command()
             .current_dir(dir)
             .args(args)
             .env("GIT_AUTHOR_NAME", "Test")
@@ -9427,7 +9439,7 @@ mod tests {
         let nested = repo_root.join("nested/work");
         fs::create_dir_all(&nested).expect("create nested path");
 
-        let init = std::process::Command::new("git")
+        let init = super::git_command()
             .arg("-C")
             .arg(repo_root)
             .arg("init")

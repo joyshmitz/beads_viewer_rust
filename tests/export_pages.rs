@@ -2039,7 +2039,7 @@ mod git_timeline {
     const ID: &str = "Issue-A";
 
     fn git_command(root: &Path) -> ProcessCommand {
-        let mut command = ProcessCommand::new("git");
+        let mut command = crate::support::git::command("git");
         command
             .current_dir(root)
             .arg("--literal-pathspecs")

@@ -46,11 +46,13 @@ class ConsumerTests(unittest.TestCase):
             (path / ".bv/economics.json").write_text(json.dumps(settings), encoding="utf-8")
         return path
 
-    def invoke(self, *args, success=True, cwd=None):
+    def invoke(self, *args, success=True, cwd=None, error=None):
         result = subprocess.run(
             args, cwd=cwd or self.work, env=self.env, capture_output=True, text=True, timeout=30
         )
         self.assertEqual(result.returncode == 0, success, (args, result.stderr, result.stdout))
+        if error is not None:
+            self.assertIn(error, result.stderr)
         return result.stdout
 
     def generate(self, project, dest=None):
@@ -121,8 +123,8 @@ class ConsumerTests(unittest.TestCase):
             instant = 1_700_000_000_000_000_000 + nanos
             os.utime(path, ns=(instant, instant))
         self.invoke(TRIAD, beads / "issues.jsonl", self.known / ".bv/economics.json",
-                    self.work / "reports", success=False)
-        self.invoke(ROLLUP, self.known, success=False)
+                    self.work / "reports", success=False, error="refusing stale JSONL input")
+        self.invoke(ROLLUP, self.known, success=False, error="refusing stale JSONL input")
         self.env["BVR_TRIAD_ALLOW_STALE"] = "1"
         self.generate(self.known)
         self.assertEqual(json.loads(self.invoke(ROLLUP, self.known))["project_count"], 1)
@@ -290,10 +292,16 @@ class ConsumerTests(unittest.TestCase):
         self.invoke(TRIAD, "issues.jsonl", "../rates.json", "../relative", cwd=issues.parent)
         relative = json.loads((root / "relative/delivery.json").read_bytes())
         self.assertEqual(relative["open_issues"], 1)
+        nested = issues.parent / "nested"
+        nested.mkdir()
+        self.invoke(TRIAD, "../issues.jsonl", "../../rates.json", "../../from-child", cwd=nested)
+        self.assertEqual(json.loads((root / "from-child/delivery.json").read_bytes())["open_issues"], 1)
         br("create", "--no-auto-flush", "--title", "Not yet exported", "--type", "task")
         self.invoke(TRIAD, "issues.jsonl", "../rates.json", "../relative",
-                    cwd=issues.parent, success=False)
-        self.assertEqual(self.invoke(ROLLUP, root, success=False), "")
+                    cwd=issues.parent, success=False, error="refusing stale JSONL input")
+        self.invoke(TRIAD, "../issues.jsonl", "../../rates.json", "../../from-child",
+                    cwd=nested, success=False, error="refusing stale JSONL input")
+        self.assertEqual(self.invoke(ROLLUP, root, success=False, error="refusing stale JSONL input"), "")
         br("sync", "--flush-only")
         report = json.loads(self.invoke(ROLLUP, root))
         self.assertEqual(report["totals"]["open_items"], 2)

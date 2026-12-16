@@ -27,21 +27,24 @@ def binary(root):
     return Path(path).resolve()
 
 
-def clean_export(path, db):
+def clean_export(path):
     # br can update its own sync metadata after a successful export. Only
     # accept that explanation for a verified export from this exact tracker.
-    path, db = path.absolute(), db.absolute()
-    if path.name != "issues.jsonl" or path.parent.name != ".beads":
+    directory = path.absolute().parent
+    if directory.name != ".beads":
+        directory = directory.resolve()
+    if path.name != "issues.jsonl" or directory.name != ".beads":
         return False
+    db = directory / "beads.db"
     if not db.is_file() or db.stat().st_size == 0:
         return False
     env = os.environ.copy()
     env.pop("BD_DB", None)
-    env.update(BEADS_DIR=str(db.parent.resolve()), BEADS_DB=str(db.resolve()))
+    env.update(BEADS_DIR=str(directory.resolve()), BEADS_DB=str(db.resolve()))
     try:
         result = subprocess.run(
             ["br", "sync", "--status", "--no-auto-flush", "--no-auto-import", "--json"],
-            cwd=db.parent.parent.resolve(), env=env, capture_output=True, check=True, timeout=15,
+            cwd=directory.parent.resolve(), env=env, capture_output=True, check=True, timeout=15,
         )
         status = json.loads(result.stdout)
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -66,7 +69,7 @@ def check_source(path):
     for name in ("beads.db", "beads.db-wal"):
         tracker = path.with_name(name)
         if tracker.is_file() and tracker.stat().st_mtime_ns > modified:
-            if clean_export(path, path.with_name("beads.db")):
+            if clean_export(path):
                 return
             raise ValueError(
                 f"refusing stale JSONL input {path}, newer tracker state at {tracker}. "

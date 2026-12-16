@@ -5,11 +5,12 @@
 #   scripts/e2e_robot_cli.sh [path-to-bvr-binary]
 #
 # Notes:
-# - This script only runs an existing binary. Build/test with `rch` separately.
+# - Requires Python 3 and an existing bvr. Build/test with `rch` separately.
 # - E2E_DIFF_FIXTURE may be a JSONL file or a Git revision of E2E_FIXTURE.
-# - Artifacts are always preserved and grouped per scenario for later replay.
+# - Reusing E2E_ARTIFACT_DIR keeps earlier runs and prints the new directory.
 
 set -euo pipefail
+umask 077
 
 # Exercise the default format unless a scenario explicitly selects another.
 unset BEADS_DB BEADS_DIR BD_DB BV_DATA_SOURCE BVR_ECONOMICS_OVERLAY
@@ -41,7 +42,8 @@ snapshot_baseline() {
     if [[ "$revision" == /* && -f "$revision" ]]; then
         cp -- "$revision" "$destination"
     elif [[ "$revision" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
-        git -C "$(dirname -- "$FIXTURE")" cat-file blob "$revision:./$(basename -- "$FIXTURE")" > "$destination"
+        git -C "$(dirname -- "$FIXTURE")" cat-file blob "$revision:./$(basename -- "$FIXTURE")" > "$destination.partial" &&
+            mv -- "$destination.partial" "$destination"
     else
         echo "error: could not snapshot diff baseline $DIFF_FIXTURE" >&2
         return 1
@@ -64,7 +66,7 @@ write_artifacts() {
         stats_setup="export TOON_STATS=1"
     fi
     local scenario_dir="${ARTIFACT_ROOT}/${scenario}"
-    mkdir -p "$scenario_dir" || return 1
+    mkdir -- "$scenario_dir" || return 1
     cp "$stdout_file" "$scenario_dir/stdout.txt" || return 1
     cp "$stderr_file" "$scenario_dir/stderr.txt" || return 1
     cp "$FIXTURE" "$scenario_dir/fixture.jsonl" || return 1
@@ -87,7 +89,7 @@ default_bvr=$(printf '%q' "$BVR")
 BVR_BIN="\${BVR_BIN:-\$default_bvr}"
 "\$BVR_BIN" ${replay_args[*]} --beads-file "\$(dirname -- "\$0")/fixture.jsonl"
 EOF
-    chmod +x "$scenario_dir/replay.sh" || return 1
+    chmod 700 "$scenario_dir/replay.sh" || return 1
     python3 - "$scenario" "$BVR" "$FIXTURE" "$exit_code" "$@" <<'PY' > "$scenario_dir/meta.json"
 import json
 import sys
@@ -189,6 +191,13 @@ fi
 if [[ ! -f "$FIXTURE" ]]; then
     echo "error: fixture not found at $FIXTURE" >&2
     exit 1
+fi
+
+# Claim the scratch directory atomically. A concurrent or subsequent run
+# must never truncate the published files or the captures of an earlier one.
+mkdir -p -- "$ARTIFACT_ROOT"
+if ! mkdir -- "$ARTIFACT_ROOT/_tmp" 2>/dev/null; then
+    ARTIFACT_ROOT="$(mktemp -d -- "$ARTIFACT_ROOT/run-XXXXXXXX")"
 fi
 
 log "Binary: $BVR"

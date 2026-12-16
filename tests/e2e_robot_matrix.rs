@@ -412,24 +412,38 @@ fn shell_replay_snapshots_a_git_revision_before_the_checkout_moves() {
         assert!(output.status.success(), "{args:?}: {output:?}");
     }
     fs::copy(FIXTURE, source.join(path)).unwrap();
-    let result = support::fixture_process("bash")
-        .current_dir(&source)
-        .arg(fs::canonicalize("scripts/e2e_robot_cli.sh").unwrap())
-        .env("BVR_BIN", std::env::var_os("CARGO_BIN_EXE_bvr").unwrap())
-        .env("E2E_FIXTURE", path)
-        .env("E2E_DIFF_FIXTURE", "HEAD")
-        .env("E2E_ARTIFACT_DIR", &artifacts)
-        .output()
-        .unwrap();
-    assert!(result.status.success(), "{result:?}");
+    let capture = |baseline: &str| {
+        let result = support::fixture_process("bash")
+            .current_dir(&source)
+            .arg(fs::canonicalize("scripts/e2e_robot_cli.sh").unwrap())
+            .env("BVR_BIN", std::env::var_os("CARGO_BIN_EXE_bvr").unwrap())
+            .env("E2E_FIXTURE", path)
+            .env("E2E_DIFF_FIXTURE", baseline)
+            .env("E2E_ARTIFACT_DIR", &artifacts)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+    };
+    capture("HEAD");
     let bundle = artifacts.join("robot_diff");
-    let original: Value =
-        serde_json::from_slice(&fs::read(bundle.join("stdout.txt")).unwrap()).unwrap();
+    let first_output = fs::read(bundle.join("stdout.txt")).unwrap();
+    let original: Value = serde_json::from_slice(&first_output).unwrap();
     assert_ne!(original["from_data_hash"], original["to_data_hash"]);
     assert_eq!(
         fs::read(bundle.join("diff_since.jsonl")).unwrap(),
         fs::read("tests/testdata/all_closed.jsonl").unwrap()
     );
+    // The second baseline is relative to the fixture, not the current directory.
+    // Sharing an output directory must leave the first run reproducible.
+    fs::copy(FIXTURE, source.join("test data/baseline.jsonl")).unwrap();
+    capture("baseline.jsonl");
+    assert_eq!(fs::read(bundle.join("stdout.txt")).unwrap(), first_output);
+    let second = fs::read_dir(&artifacts)
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("robot_diff/diff_since.jsonl"))
+        .find(|path| path.is_file())
+        .expect("second run should keep a separate baseline");
+    assert_eq!(fs::read(second).unwrap(), fs::read(FIXTURE).unwrap());
     fs::rename(&source, temp.path().join("moved")).unwrap();
     let replay = support::fixture_process("bash")
         .current_dir(temp.path())

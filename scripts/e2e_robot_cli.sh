@@ -29,14 +29,6 @@ log() {
     echo "  [robot-e2e] $*"
 }
 
-shell_quote() {
-    if [[ -z "${1}" ]]; then
-        printf "''"
-        return
-    fi
-    printf "'%s'" "${1//\'/\'\"\'\"\'}"
-}
-
 write_artifacts() {
     local scenario="$1"
     shift
@@ -47,7 +39,7 @@ write_artifacts() {
     local exit_code="$1"
     shift
     local replay_args=()
-    local arg
+    local arg quoted
     local stats_setup="unset TOON_STATS"
     if [[ "${TOON_STATS:-}" == 1 ]]; then
         stats_setup="export TOON_STATS=1"
@@ -58,11 +50,12 @@ write_artifacts() {
     cp "$stderr_file" "$scenario_dir/stderr.txt" || return 1
     cp "$FIXTURE" "$scenario_dir/fixture.jsonl" || return 1
     for arg in "$@"; do
-        if [[ "$scenario" == robot_diff && "$arg" == "$DIFF_FIXTURE" ]]; then
+        if [[ "$scenario" == robot_diff && "$arg" == "$DIFF_FIXTURE" && -f "$arg" ]]; then
             cp "$DIFF_FIXTURE" "$scenario_dir/diff_since.jsonl" || return 1
             replay_args+=("\"\$(dirname -- \"\$0\")/diff_since.jsonl\"")
         else
-            replay_args+=("$(shell_quote "$arg")")
+            printf -v quoted '%q' "$arg"
+            replay_args+=("$quoted")
         fi
     done
     cat > "$scenario_dir/replay.sh" <<EOF || return 1
@@ -71,7 +64,7 @@ set -euo pipefail
 unset BEADS_DB BEADS_DIR BD_DB BV_DATA_SOURCE BVR_ECONOMICS_OVERLAY
 unset BV_OUTPUT_FORMAT BV_PRETTY_JSON TOON_DEFAULT_FORMAT TOON_INDENT TOON_KEY_FOLDING
 $stats_setup
-default_bvr=$(shell_quote "$BVR")
+default_bvr=$(printf '%q' "$BVR")
 BVR_BIN="\${BVR_BIN:-\$default_bvr}"
 "\$BVR_BIN" ${replay_args[*]} --beads-file "\$(dirname -- "\$0")/fixture.jsonl"
 EOF
@@ -169,6 +162,9 @@ if [[ ! -x "$BVR" ]]; then
 fi
 if [[ "$BVR" != /* ]]; then
     BVR="$PWD/$BVR"
+fi
+if [[ "$DIFF_FIXTURE" != /* ]]; then
+    DIFF_FIXTURE="$PWD/$DIFF_FIXTURE"
 fi
 
 if [[ ! -f "$FIXTURE" ]]; then

@@ -403,6 +403,31 @@ fn e2e_robot_next_honors_output_format_env_and_cli_override() {
 }
 
 #[test]
+fn e2e_robot_next_pretty_json_changes_layout() {
+    let run = |pretty: &str| {
+        let output = bvr()
+            .env("BV_PRETTY_JSON", pretty)
+            .args(["--robot-next", "--beads-file", FIXTURE])
+            .assert()
+            .success();
+        let text = std::str::from_utf8(&output.get_output().stdout).unwrap();
+        let json: Value = serde_json::from_str(text).expect("valid JSON");
+        assert_eq!(json["output_format"], "json");
+        assert_valid_envelope(&json);
+        (text.trim_end().to_owned(), json)
+    };
+    let (compact, plain) = run("0");
+    let (pretty, indented) = run("1");
+    assert!(
+        !compact.contains('\n'),
+        "compact JSON should be single line"
+    );
+    assert!(pretty.starts_with("{\n  \""), "expected indented fields");
+    assert_eq!(plain["data_hash"], indented["data_hash"]);
+    assert_eq!(plain["id"].as_str().unwrap(), indented["id"]);
+}
+
+#[test]
 fn e2e_robot_next_toon_stats_can_be_enabled_via_env() {
     let output = bvr()
         .env("TOON_STATS", "1")

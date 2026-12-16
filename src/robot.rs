@@ -2909,10 +2909,13 @@ mod tests {
     #[test]
     fn encode_json_respects_pretty_flag() {
         let value = json!({"a": 1, "b": 2});
-        let compact = encode_json(&value).expect("compact json");
-        assert!(
-            !compact.contains('\n'),
-            "compact JSON should be single line"
-        );
+        let encoded = encode_json(&value).expect("encode json");
+        // Respect the caller's setting here. The CLI test forces both modes
+        // in separate processes without changing this test runner's environment.
+        if std::env::var("BV_PRETTY_JSON").is_ok_and(|v| v.trim() == "1") {
+            assert_eq!(encoded, "{\n  \"a\": 1,\n  \"b\": 2\n}");
+        } else {
+            assert_eq!(encoded, r#"{"a":1,"b":2}"#);
+        }
     }
 }

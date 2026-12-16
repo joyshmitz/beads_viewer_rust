@@ -9288,6 +9288,14 @@ mod tests {
                 _lock: lock,
             }
         }
+
+        // Discovery walks both --repo-path and CWD. A separate empty CWD
+        // prevents another test's workspace or our own CWD from supplying
+        // the answer. Drop the guard before the temporary directory.
+        fn outside_workspace() -> (Self, tempfile::TempDir) {
+            let dir = super::discovery_fixture::isolated_tempdir();
+            (Self::set(dir.path()), dir)
+        }
     }
 
     impl Drop for CurrentDirGuard {
@@ -9513,7 +9521,7 @@ mod tests {
         let nested_arg = nested.to_string_lossy().to_string();
         let cli = Cli::parse_from(["bvr", "--repo-path", &nested_arg, "--export-pages", "out"]);
 
-        let _guard = CurrentDirGuard::set(root);
+        let _guard = CurrentDirGuard::outside_workspace();
         let project_dir = project_dir_for_export_hooks(&cli).expect("project dir");
         assert_eq!(project_dir, root);
     }
@@ -9541,9 +9549,7 @@ mod tests {
             "bundle",
         ]);
 
-        // Guard CWD so the ancestor-walk discovery stays inside this tempdir
-        // and does not pick up workspace configs from sibling tempdirs.
-        let _guard = CurrentDirGuard::set(root);
+        let _guard = CurrentDirGuard::outside_workspace();
         let resolved =
             resolve_cli_path_from_project_dir(&cli, Path::new("bundle")).expect("resolved path");
         assert_eq!(resolved, root.join("bundle"));
@@ -9566,7 +9572,7 @@ mod tests {
         let nested_arg = nested.to_string_lossy().to_string();
         let cli = Cli::parse_from(["bvr", "--repo-path", &nested_arg, "--feedback-show"]);
 
-        let _guard = CurrentDirGuard::set(root);
+        let _guard = CurrentDirGuard::outside_workspace();
         let project_dir = feedback_project_dir(&cli);
         assert_eq!(project_dir, root);
     }
@@ -9585,9 +9591,7 @@ mod tests {
         let nested_arg = nested.to_string_lossy().to_string();
         let cli = Cli::parse_from(["bvr", "--repo-path", &nested_arg]);
 
-        // Guard CWD so the ancestor-walk discovery stays inside this tempdir
-        // and does not pick up workspace configs from sibling tempdirs.
-        let _guard = CurrentDirGuard::set(root);
+        let _guard = CurrentDirGuard::outside_workspace();
         let target = resolve_issue_load_target(&cli).expect("resolve issue load target");
         assert_eq!(target, IssueLoadTarget::WorkspaceConfig(config_path));
     }
@@ -9693,6 +9697,7 @@ mod tests {
             "--repo-path",
             &repo_arg,
         ]);
+        let _guard = CurrentDirGuard::outside_workspace();
         let issues = load_issues(&cli).expect("load workspace issues at HEAD");
 
         assert_eq!(issues.len(), 2);
@@ -9840,7 +9845,7 @@ mod tests {
 
     #[test]
     fn load_issues_from_git_ref_preserves_underlying_cause() {
-        let dir = tempdir().expect("tempdir");
+        let dir = super::discovery_fixture::isolated_tempdir();
         let root = dir.path();
         fs::create_dir_all(root.join(".beads")).expect("create beads dir");
         fs::write(root.join("README.md"), "readme\n").expect("write readme");
@@ -9851,6 +9856,7 @@ mod tests {
         let repo_arg = root.to_string_lossy().to_string();
         let cli = Cli::parse_from(["bvr", "--repo-path", &repo_arg]);
 
+        let _guard = CurrentDirGuard::outside_workspace();
         let error = load_issues_from_git_ref(&cli, "HEAD")
             .expect_err("historical load must fail when no beads file exists at the revision");
         let message = error.to_string();
@@ -10393,6 +10399,7 @@ mod tests {
 
         let nested_arg = nested.to_string_lossy().to_string();
         let cli = Cli::parse_from(["bvr", "--background-mode", "--repo-path", &nested_arg]);
+        let _guard = CurrentDirGuard::outside_workspace();
         let config = build_background_mode_config(&cli, true).expect("background config");
 
         assert_eq!(config.beads_file, None);

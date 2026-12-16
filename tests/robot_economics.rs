@@ -80,6 +80,120 @@ fn only_terminal_blockers_leave_cost_of_delay_empty() {
 }
 
 #[test]
+fn economics_limits_open_blockers_before_projecting_cost() {
+    let dir = tempfile::tempdir().unwrap();
+    let overlay = dir.path().join("economics.json");
+    fs::write(&overlay, r#"{"hourly_rate":10,"hours_per_day":8}"#).unwrap();
+    let issues = [
+        issue("C", "closed", &[]),
+        issue("A", "open", &[]),
+        issue("B", "open", &[]),
+        issue("D", "open", &["C", "A", "B"]),
+        issue("E", "open", &["C", "B"]),
+        issue("F", "open", &["C"]),
+    ];
+    for (args, expected) in [
+        (&[][..], vec!["B", "A"]),
+        (&["--insight-limit", "1"], vec!["B"]),
+        (&["--insight-limit=0"], vec!["B"]),
+    ] {
+        let out = economics_command(dir.path(), &issues)
+            .arg("--economics-overlay")
+            .arg(&overlay)
+            .args(args)
+            .assert()
+            .success();
+        let value: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+        let ids: Vec<_> = value["projections"]["cost_of_delay"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, expected);
+        assert_eq!(value["inputs"]["open_issues"], 5);
+    }
+}
+
+#[test]
+fn economics_large_window_includes_old_closures_without_calendar_underflow() {
+    let dir = tempfile::tempdir().unwrap();
+    let overlay = dir.path().join("economics.json");
+    fs::write(
+        &overlay,
+        r#"{"hourly_rate":10,"hours_per_day":8,"throughput_window_days":4294967295}"#,
+    )
+    .unwrap();
+    let mut closed = issue("old", "closed", &[]);
+    closed["closed_at"] = json!("2000-01-01T00:00:00Z");
+    let mut future = issue("future", "closed", &[]);
+    future["closed_at"] = json!("9999-12-01T00:00:00Z");
+    let out = economics_command(dir.path(), &[closed, future])
+        .arg("--economics-overlay")
+        .arg(&overlay)
+        .assert()
+        .success();
+    let value: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(value["inputs"]["throughput_window_days"], u32::MAX);
+    assert_eq!(value["inputs"]["closed_in_window"], 1);
+    assert_eq!(value["guards"]["zero_throughput"], false);
+}
+
+#[test]
+fn economics_rejects_nonfinite_projections_before_writing_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let overlay = dir.path().join("economics.json");
+    let mut task = issue("A", "open", &[]);
+    task["estimated_minutes"] = json!(120);
+    for (settings, field) in [
+        (
+            r#"{"hourly_rate":1e308,"hours_per_day":8}"#,
+            "burn_rate_per_day",
+        ),
+        (
+            r#"{"hourly_rate":1e308,"hours_per_day":1}"#,
+            "cost_to_complete",
+        ),
+        (
+            r#"{"hourly_rate":50,"hours_per_day":8,"budget_envelope":1e-310}"#,
+            "budget_utilization_pct",
+        ),
+    ] {
+        fs::write(&overlay, settings).unwrap();
+        economics_command(dir.path(), std::slice::from_ref(&task))
+            .arg("--economics-overlay")
+            .arg(&overlay)
+            .assert()
+            .code(1)
+            .stdout("")
+            .stderr(predicates::str::contains(field));
+    }
+}
+
+#[test]
+fn economics_zero_budget_preserves_the_amount_without_dividing_by_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    let overlay = dir.path().join("economics.json");
+    fs::write(
+        &overlay,
+        r#"{"hourly_rate":0,"hours_per_day":6,"budget_envelope":0}"#,
+    )
+    .unwrap();
+    let mut task = issue("A", "open", &[]);
+    task["estimated_minutes"] = json!(60);
+    let out = economics_command(dir.path(), &[task])
+        .arg("--economics-overlay")
+        .arg(&overlay)
+        .assert()
+        .success();
+    let value: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(value["inputs"]["budget_envelope"], 0.0);
+    assert_eq!(value["guards"]["no_budget_envelope"], false);
+    assert_eq!(value["projections"]["cost_to_complete"], 0.0);
+    assert!(value["projections"].get("budget_utilization_pct").is_none());
+}
+
+#[test]
 fn economic_drag_uses_open_status_not_readiness() {
     let output = economics(&[
         issue("Z", "deferred", &[]),

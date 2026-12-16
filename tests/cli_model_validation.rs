@@ -893,7 +893,7 @@ fn robot_full_stats_without_insights_exits_with_error() {
         .assert()
         .code(2)
         .stderr(predicates::str::contains(
-            "--robot-full-stats and --insight-limit require --robot-insights",
+            "--robot-full-stats requires --robot-insights",
         ));
 }
 
@@ -902,14 +902,36 @@ fn insight_limit_without_robot_insights_exits_with_error() {
     let root = repo_root();
     let beads_path = root.join("tests/testdata/minimal.jsonl");
 
-    bvr()
-        .args(["--insight-limit", "5", "--beads-file"])
-        .arg(&beads_path)
-        .assert()
-        .code(2)
-        .stderr(predicates::str::contains(
-            "--robot-full-stats and --insight-limit require --robot-insights",
-        ));
+    for flags in [
+        &["--insight-limit", "5"][..],
+        &["--robot-orient", "--insight-limit=5"],
+        &["--robot-next", "--insight-limit", "20"],
+    ] {
+        bvr()
+            .args(flags)
+            .arg("--beads-file")
+            .arg(&beads_path)
+            .assert()
+            .code(2)
+            .stdout("")
+            .stderr(predicates::str::contains(
+                "--insight-limit requires --robot-insights, --robot-delivery or --robot-economics",
+            ));
+    }
+}
+
+#[test]
+fn projections_do_not_accept_robot_full_stats() {
+    for mode in ["--robot-delivery", "--robot-economics"] {
+        bvr()
+            .args([mode, "--insight-limit=1", "--robot-full-stats"])
+            .assert()
+            .code(2)
+            .stdout("")
+            .stderr(predicates::str::contains(
+                "--robot-full-stats requires --robot-insights",
+            ));
+    }
 }
 
 #[test]

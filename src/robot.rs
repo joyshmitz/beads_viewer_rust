@@ -831,7 +831,7 @@ fn robot_command_docs() -> BTreeMap<&'static str, CmdDoc> {
             "robot-economics",
             CmdDoc {
                 flag: "--robot-economics",
-                description: "Operating-cost projection: burn rate, throughput, cost-to-complete, cost-of-delay. Pure arithmetic over existing analyzer state plus a small opt-in overlay.",
+                description: "Operating-cost projections from a JSON overlay. --insight-limit caps cost_of_delay (default 20, minimum 1). A zero budget is distinct from an absent budget. Neither has a utilization fraction.",
                 key_fields: vec![
                     "schema_version",
                     "overlay_hash",
@@ -854,7 +854,7 @@ fn robot_command_docs() -> BTreeMap<&'static str, CmdDoc> {
             "robot-delivery",
             CmdDoc {
                 flag: "--robot-delivery",
-                description: "Delivery posture includes Reinertsen flow_distribution (Risk>Debt>Defects>Features), urgency_profile (Expedite>Fixed-Date>Intangible>Standard), and milestone_pressure for overdue work and deadlines up to window_days ahead. Only direct open blockers set is_blocked. Classification only. No overlay required.",
+                description: "Delivery posture includes Reinertsen flow_distribution (Risk>Debt>Defects>Features), urgency_profile (Expedite>Fixed-Date>Intangible>Standard), and milestone_pressure for overdue work and deadlines up to window_days ahead. Only direct open blockers set is_blocked. --insight-limit caps the milestone list only (default 20, minimum 1). No overlay required.",
                 key_fields: vec![
                     "schema_version",
                     "flow_distribution",

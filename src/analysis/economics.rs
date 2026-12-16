@@ -47,8 +47,7 @@ pub const PROJECT_AGE_GUARD_THRESHOLD_DAYS: i64 = 30;
 ///
 /// The overlay is the only caller-provided input that matters for economics
 /// output (project age, estimate coverage, throughput are all derived from
-/// the beads data itself). Loaded from JSON or TOML via
-/// `EconomicsOverlay::from_json_str` / `EconomicsOverlay::from_toml_str`.
+/// the beads data itself). Loaded from JSON via [`EconomicsOverlay::from_json_str`].
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct EconomicsOverlay {
     /// Per-engineer effective hourly rate in the project's currency.
@@ -180,8 +179,9 @@ pub struct EconomicsProjections {
     /// neither method has enough signal (both guards tripped).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost_to_complete: Option<f64>,
-    /// `None` when no budget_envelope was provided (not a data gap — an
-    /// input gap). Distinguished from `0.0` (fully spent) by the option.
+    /// Remaining cost divided by the budget. Omit the fraction if the cost
+    /// is unknown or the budget is absent or zero. A zero fraction means
+    /// the projected remaining cost is zero against a positive budget.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub budget_utilization_pct: Option<f64>,
     pub cost_of_delay: Vec<CostOfDelayEntry>,
@@ -239,8 +239,33 @@ pub struct RobotEconomicsOutput {
     pub schema_version: &'static str,
     pub overlay_hash: String,
     pub inputs: EconomicsInputs,
+    #[serde(serialize_with = "serialize_projections")]
     pub projections: EconomicsProjections,
     pub guards: EconomicsGuards,
+}
+
+// JSON would silently turn an overflow into null. Check the derived values
+// before either the JSON or TOON renderer can publish a misleading forecast.
+fn serialize_projections<S: serde::Serializer>(
+    projections: &EconomicsProjections,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    for (field, value) in [
+        ("burn_rate_per_day", Some(projections.burn_rate_per_day)),
+        (
+            "throughput_issues_per_day",
+            Some(projections.throughput_issues_per_day),
+        ),
+        ("cost_to_complete", projections.cost_to_complete),
+        ("budget_utilization_pct", projections.budget_utilization_pct),
+    ] {
+        if value.is_some_and(|number| !number.is_finite()) {
+            return Err(serde::ser::Error::custom(format_args!(
+                "economics: {field} exceeds the finite numeric range"
+            )));
+        }
+    }
+    projections.serialize(serializer)
 }
 
 /// Schema version for the robot-economics payload. Bump when any field is
@@ -293,14 +318,15 @@ pub fn compute_economics(computation: EconomicsComputation<'_>) -> RobotEconomic
     // Throughput: issues closed in trailing window_days. Uses the same
     // is_closed_like predicate as the rest of the codebase so categorization
     // is consistent with --robot-overview counts.
-    let window_start = now - Duration::days(window_days as i64);
+    // The full u32 window fits a Duration but can exceed the calendar range.
+    let window = Duration::days(i64::from(window_days));
     let closed_in_window = issues
         .iter()
         .filter(|issue| {
             issue.is_closed_like()
                 && issue
                     .closed_at
-                    .is_some_and(|closed_at| closed_at >= window_start && closed_at <= now)
+                    .is_some_and(|closed_at| closed_at <= now && now - closed_at <= window)
         })
         .count();
     let throughput_issues_per_day = closed_in_window as f64 / window_days as f64;
@@ -342,7 +368,7 @@ pub fn compute_economics(computation: EconomicsComputation<'_>) -> RobotEconomic
         if envelope <= 0.0 {
             return None;
         }
-        cost_to_complete.map(|remaining| (remaining / envelope).clamp(0.0, f64::INFINITY))
+        cost_to_complete.map(|remaining| remaining / envelope)
     });
 
     // `cost_of_delay`: one entry per top blocker (by dependents_count), each

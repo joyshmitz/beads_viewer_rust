@@ -113,14 +113,16 @@ fn validate_orphaned_modifier_flags(cli: &Cli) -> Option<String> {
         return Some("error: --export-template requires --export or --export-md".to_string());
     }
 
-    let insights_flags = ["--robot-full-stats", "--insight-limit"];
-    if !cli.robot_insights
-        && insights_flags
-            .iter()
-            .any(|flag| arg_flag_was_explicit_in_args(&raw_args, flag))
+    if cli.robot_full_stats && !cli.robot_insights {
+        return Some("error: --robot-full-stats requires --robot-insights".to_string());
+    }
+
+    if !(cli.robot_insights || cli.robot_delivery || cli.robot_economics)
+        && arg_flag_was_explicit_in_args(&raw_args, "--insight-limit")
     {
         return Some(
-            "error: --robot-full-stats and --insight-limit require --robot-insights".to_string(),
+            "error: --insight-limit requires --robot-insights, --robot-delivery or --robot-economics"
+                .to_string(),
         );
     }
 

@@ -398,6 +398,34 @@ fn e2e_robot_delivery_only_open_blockers_delay_milestones() {
 }
 
 #[test]
+fn e2e_robot_delivery_limit_only_caps_ordered_milestones() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("milestones.jsonl");
+    fs::write(
+        &path,
+        r#"{"id":"A","title":"Later","status":"open","priority":2,"issue_type":"task","due_date":"2002-01-01T00:00:00Z"}
+{"id":"B","title":"Sooner","status":"open","priority":2,"issue_type":"task","due_date":"2000-01-01T00:00:00Z"}"#,
+    )
+    .unwrap();
+    for (flags, ids) in [
+        (&["--robot-delivery"][..], vec!["B", "A"]),
+        (&["--robot-delivery", "--insight-limit=1"], vec!["B"]),
+        (&["--robot-delivery", "--insight-limit", "0"], vec!["B"]),
+    ] {
+        let out = run_robot(flags, path.to_str().unwrap());
+        assert_eq!(out["open_issues"], 2);
+        assert_eq!(out["window_days"], 14);
+        let actual: Vec<_> = out["milestone_pressure"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(actual, ids);
+    }
+}
+
+#[test]
 fn e2e_robot_delivery_window_only_filters_milestone_pressure() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("dates.jsonl");

@@ -14,17 +14,23 @@ pub(crate) fn isolated_tempdir() -> tempfile::TempDir {
         std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("Temp")),
     ];
     for candidate in candidates.into_iter().flatten() {
+        if !candidate.is_absolute() {
+            continue;
+        }
         let Ok(root) = candidate.canonicalize() else {
             continue;
         };
-        if root.ancestors().any(|ancestor| {
+        // Check both sides of any symlink. Keep the original path for git
+        // and child processes since canonicalize adds a prefix on Windows.
+        let mut ancestors = candidate.ancestors().chain(root.ancestors());
+        if ancestors.any(|ancestor| {
             ancestor.join(".beads").is_dir()
-                || ancestor.join(".bv/workspace.yaml").is_file()
+                || ancestor.join(".bv").join("workspace.yaml").is_file()
                 || ancestor.join(".git").is_file()
         }) {
             continue;
         }
-        if let Ok(dir) = tempfile::tempdir_in(root) {
+        if let Ok(dir) = tempfile::tempdir_in(candidate) {
             return dir;
         }
     }

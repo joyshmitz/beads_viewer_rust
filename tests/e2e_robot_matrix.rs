@@ -271,6 +271,38 @@ fn e2e_robot_triage() {
 }
 
 #[test]
+fn e2e_robot_triage_toon_options_control_indent_and_key_folding() {
+    let triage = |indent: &str, folding: &str| {
+        let result = bvr()
+            .env("TOON_INDENT", indent)
+            .env("TOON_KEY_FOLDING", folding)
+            .args([
+                "--robot-triage",
+                "--format",
+                "toon",
+                "--beads-file",
+                FIXTURE,
+            ])
+            .assert()
+            .success();
+        String::from_utf8(result.get_output().stdout.clone()).expect("UTF-8 TOON")
+    };
+
+    // Both fixture issues are tasks, so by_type has exactly one key.
+    let expanded = triage("4", "off");
+    assert!(expanded.lines().any(|line| line == "    quick_ref:"));
+    assert!(expanded.contains("            by_type:\n                task: 2\n"));
+    let folded = triage("4", "safe");
+    assert!(
+        folded
+            .lines()
+            .any(|line| line == "            by_type.task: 2")
+    );
+    let narrow = triage("1", "safe");
+    assert!(narrow.lines().any(|line| line == "   by_type.task: 2"));
+}
+
+#[test]
 fn e2e_robot_next() {
     let json = run_robot(&["--robot-next"], FIXTURE);
     // robot-next has flat top-level fields, not a nested "recommendation" wrapper

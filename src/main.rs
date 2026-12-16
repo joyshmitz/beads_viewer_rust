@@ -9259,6 +9259,8 @@ mod tests {
 
     struct CurrentDirGuard {
         original: PathBuf,
+        // Drop restores the original CWD before these fields are released.
+        temporary: Option<tempfile::TempDir>,
         _lock: MutexGuard<'static, ()>,
     }
 
@@ -9278,16 +9280,19 @@ mod tests {
             std::env::set_current_dir(path).expect("set current dir");
             Self {
                 original,
+                temporary: None,
                 _lock: lock,
             }
         }
 
         // Discovery walks both --repo-path and CWD. A separate empty CWD
         // prevents another test's workspace or our own CWD from supplying
-        // the answer. Drop the guard before the temporary directory.
-        fn outside_workspace() -> (Self, tempfile::TempDir) {
+        // the answer.
+        fn outside_workspace() -> Self {
             let dir = super::discovery_fixture::isolated_tempdir();
-            (Self::set(dir.path()), dir)
+            let mut guard = Self::set(dir.path());
+            guard.temporary = Some(dir);
+            guard
         }
     }
 

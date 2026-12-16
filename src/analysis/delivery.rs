@@ -499,7 +499,13 @@ mod tests {
             i
         };
         let output = compute_delivery(DeliveryComputation {
-            issues: &[issue("Z-1", 10), issue("A-1", 5), issue("B-1", 5)],
+            // Neither input order nor its reverse breaks ties by ID.
+            issues: &[
+                issue("Z-1", 10),
+                issue("C-1", 5),
+                issue("A-1", 5),
+                issue("B-1", 5),
+            ],
             blocked_ids: &empty_blocked(),
             now,
             milestone_pressure_limit: 20,
@@ -509,7 +515,7 @@ mod tests {
             .iter()
             .map(|m| m.id.as_str())
             .collect();
-        assert_eq!(ids, vec!["A-1", "B-1", "Z-1"]);
+        assert_eq!(ids, vec!["A-1", "B-1", "C-1", "Z-1"]);
     }
 
     #[test]

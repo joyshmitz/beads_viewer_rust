@@ -32,14 +32,15 @@ log() {
 }
 
 snapshot_baseline() {
-    local stdout_file="$1" destination="$2" revision
-    if [[ -f "$DIFF_FIXTURE" ]]; then
+    local stdout_file="$1" destination="$2" exit_code="$3" revision
+    if [[ "$exit_code" != 0 ]]; then
         cp -- "$DIFF_FIXTURE" "$destination"
         return
     fi
-    # Keep the commit bvr actually resolved, even when HEAD later moves.
+    # Respect the CLI's fixture-relative file precedence. For a Git reference,
+    # keep the commit bvr resolved, even when HEAD later moves.
     revision="$(python3 -c 'import json, sys; print(json.load(sys.stdin)["resolved_revision"])' < "$stdout_file")" || return 1
-    if [[ "$revision" == /* && -f "$revision" ]]; then
+    if [[ -f "$revision" && ( "$revision" == /* || "$revision" == "$DIFF_FIXTURE" ) ]]; then
         cp -- "$revision" "$destination"
     elif [[ "$revision" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
         git -C "$(dirname -- "$FIXTURE")" cat-file blob "$revision:./$(basename -- "$FIXTURE")" > "$destination.partial" &&
@@ -72,8 +73,8 @@ write_artifacts() {
     cp "$FIXTURE" "$scenario_dir/fixture.jsonl" || return 1
     for arg in "$@"; do
         if [[ "$scenario" == robot_diff && "$arg" == "$DIFF_FIXTURE" && ( -f "$arg" || "$exit_code" == 0 ) ]]; then
-            snapshot_baseline "$stdout_file" "$scenario_dir/diff_since.jsonl" || return 1
-            replay_args+=("\"\$(dirname -- \"\$0\")/diff_since.jsonl\"")
+            snapshot_baseline "$stdout_file" "$scenario_dir/diff_since.jsonl" "$exit_code" || return 1
+            replay_args+=("\"\$bundle/diff_since.jsonl\"")
         else
             printf -v quoted '%q' "$arg"
             replay_args+=("$quoted")
@@ -87,7 +88,8 @@ unset BV_OUTPUT_FORMAT BV_PRETTY_JSON TOON_DEFAULT_FORMAT TOON_INDENT TOON_KEY_F
 $stats_setup
 default_bvr=$(printf '%q' "$BVR")
 BVR_BIN="\${BVR_BIN:-\$default_bvr}"
-"\$BVR_BIN" ${replay_args[*]} --beads-file "\$(dirname -- "\$0")/fixture.jsonl"
+bundle="\$(CDPATH= cd -- "\$(dirname -- "\$0")" && pwd -P)"
+"\$BVR_BIN" ${replay_args[*]} --beads-file "\$bundle/fixture.jsonl"
 EOF
     chmod 700 "$scenario_dir/replay.sh" || return 1
     python3 - "$scenario" "$BVR" "$FIXTURE" "$exit_code" "$@" <<'PY' > "$scenario_dir/meta.json"
@@ -184,21 +186,34 @@ fi
 if [[ "$BVR" != /* ]]; then
     BVR="$PWD/$BVR"
 fi
-if [[ -f "$DIFF_FIXTURE" && "$DIFF_FIXTURE" != /* ]]; then
-    DIFF_FIXTURE="$PWD/$DIFF_FIXTURE"
-fi
-
 if [[ ! -f "$FIXTURE" ]]; then
     echo "error: fixture not found at $FIXTURE" >&2
     exit 1
 fi
 
-# Claim the scratch directory atomically. A concurrent or subsequent run
-# must never truncate the published files or the captures of an earlier one.
-mkdir -p -- "$ARTIFACT_ROOT"
-if ! mkdir -- "$ARTIFACT_ROOT/_tmp" 2>/dev/null; then
-    ARTIFACT_ROOT="$(mktemp -d -- "$ARTIFACT_ROOT/run-XXXXXXXX")"
-fi
+# A competing mkdir utility can report success when a different process
+# created the directory. Use one exclusive system call to claim the first run.
+ARTIFACT_ROOT="$(python3 - "$ARTIFACT_ROOT" <<'PY'
+import os
+from pathlib import Path
+import sys
+import tempfile
+
+def reserve(root):
+    root.mkdir(parents=True, exist_ok=True)
+    if not any(root.iterdir()):
+        try:
+            os.mkdir(root / "_tmp", 0o700)
+            return root
+        except FileExistsError:
+            pass  # Another invocation claimed the empty directory first.
+    root = Path(tempfile.mkdtemp(prefix="run-", dir=root))
+    os.mkdir(root / "_tmp", 0o700)
+    return root
+
+print(reserve(Path(sys.argv[1]).absolute()))
+PY
+)"
 
 log "Binary: $BVR"
 log "Fixture: $FIXTURE"

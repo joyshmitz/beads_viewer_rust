@@ -132,7 +132,7 @@ fn write_artifact_bundle(
 set -euo pipefail
 unset BEADS_DB BEADS_DIR BD_DB BV_DATA_SOURCE BVR_ECONOMICS_OVERLAY
 unset BV_OUTPUT_FORMAT BV_PRETTY_JSON TOON_DEFAULT_FORMAT TOON_STATS TOON_INDENT TOON_KEY_FOLDING
-bundle="$(dirname -- "$0")"
+bundle="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)"
 default_bvr={}
 BVR_BIN="${{BVR_BIN:-$default_bvr}}"
 "$BVR_BIN" {replay_args} --beads-file {replay_fixture}
@@ -391,6 +391,52 @@ fn shell_replay_finds_relative_binary_from_a_different_directory() {
 
 #[cfg(unix)]
 #[test]
+fn shell_captures_preserve_each_concurrent_run_in_a_shared_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let artifacts = temp.path().join("shared runs");
+    let script = fs::canonicalize("scripts/e2e_robot_cli.sh").unwrap();
+    let binary = std::env::var_os("CARGO_BIN_EXE_bvr").unwrap();
+    let jobs: Vec<_> = (0..4)
+        .map(|_| {
+            support::fixture_process("bash")
+                .current_dir(temp.path())
+                .arg(&script)
+                .env("BVR_BIN", &binary)
+                .env_remove("E2E_FIXTURE")
+                .env_remove("E2E_DIFF_FIXTURE")
+                .env("E2E_ARTIFACT_DIR", &artifacts)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    let results: Vec<_> = jobs
+        .into_iter()
+        .map(|job| job.wait_with_output().unwrap())
+        .collect();
+    for output in results {
+        assert!(output.status.success(), "{output:?}");
+    }
+    let mut roots = vec![artifacts.clone()];
+    for item in fs::read_dir(&artifacts).unwrap() {
+        let path = item.unwrap().path();
+        if path.join("robot_diff").is_dir() {
+            roots.push(path);
+        }
+    }
+    assert_eq!(roots.len(), 4);
+    for root in roots {
+        let scenarios = fs::read_dir(&root)
+            .unwrap()
+            .filter(|item| item.as_ref().unwrap().path().join("meta.json").is_file())
+            .count();
+        assert_eq!(scenarios, 6, "in {}", root.display());
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn shell_replay_snapshots_a_git_revision_before_the_checkout_moves() {
     let temp = tempfile::tempdir().unwrap();
     let source = temp.path().join("source");
@@ -433,9 +479,11 @@ fn shell_replay_snapshots_a_git_revision_before_the_checkout_moves() {
         fs::read(bundle.join("diff_since.jsonl")).unwrap(),
         fs::read("tests/testdata/all_closed.jsonl").unwrap()
     );
-    // The second baseline is relative to the fixture, not the current directory.
+    // The CLI prefers a fixture-relative file over a namesake in the current directory.
     // Sharing an output directory must leave the first run reproducible.
+    fs::rename(artifacts.join("_tmp"), temp.path().join("scratch")).unwrap();
     fs::copy(FIXTURE, source.join("test data/baseline.jsonl")).unwrap();
+    fs::copy("tests/testdata/all_closed.jsonl", source.join("baseline.jsonl")).unwrap();
     capture("baseline.jsonl");
     assert_eq!(fs::read(bundle.join("stdout.txt")).unwrap(), first_output);
     let second = fs::read_dir(&artifacts)

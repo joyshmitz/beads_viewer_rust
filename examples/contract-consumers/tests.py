@@ -21,7 +21,8 @@ class ConsumerTests(unittest.TestCase):
         self.work = Path(project.name).resolve()
         self.env = os.environ.copy()
         for key in ["BV_OUTPUT_FORMAT", "TOON_DEFAULT_FORMAT", "BVR_TRIAD_ALLOW_STALE",
-                    "BVR_RUNS_DIR", "BVR_HTML_SKIP_TRIAD", "BEADS_DB", "BEADS_DIR", "BD_DB"]:
+                    "BVR_RUNS_DIR", "BVR_HTML_SKIP_TRIAD", "BEADS_DB", "BEADS_DIR", "BD_DB",
+                    "BEADS_JSONL"]:
             self.env.pop(key, None)
         name = self.env.pop("BVR_BIN", None) or "bvr"
         binary = shutil.which(name)
@@ -277,8 +278,9 @@ class ConsumerTests(unittest.TestCase):
     def test_real_br_clean_export_and_dirty_tracker(self):
         root = self.work / "live"
         root.mkdir()
+        tracker_env = self.env.copy()
         def br(*args):
-            subprocess.run(["br", *args], cwd=root, env=self.env, check=True,
+            subprocess.run(["br", *args], cwd=root, env=tracker_env, check=True,
                            capture_output=True, timeout=30)
         br("init", "--prefix", "sample")
         br("create", "--title", "Ready", "--type", "task")
@@ -288,6 +290,8 @@ class ConsumerTests(unittest.TestCase):
         # A clean br export can update database metadata just after writing JSONL.
         newer = issues.stat().st_mtime_ns + 1
         os.utime(db, ns=(newer, newer))
+        # A caller may have another br workspace selected.
+        self.env["BEADS_JSONL"] = str(self.work / "not-the-test-export")
         self.generate(root)
         self.invoke(TRIAD, "issues.jsonl", "../rates.json", "../relative", cwd=issues.parent)
         relative = json.loads((root / "relative/delivery.json").read_bytes())

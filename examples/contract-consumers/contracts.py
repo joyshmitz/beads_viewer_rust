@@ -8,6 +8,7 @@ import math
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -40,6 +41,7 @@ def clean_export(path):
         return False
     env = os.environ.copy()
     env.pop("BD_DB", None)
+    env.pop("BEADS_JSONL", None)
     env.update(BEADS_DIR=str(directory.resolve()), BEADS_DB=str(db.resolve()))
     try:
         result = subprocess.run(
@@ -66,9 +68,15 @@ def check_source(path):
     if os.environ.get("BVR_TRIAD_ALLOW_STALE") == "1":
         return
     modified = path.stat().st_mtime_ns
-    for name in ("beads.db", "beads.db-wal"):
+    # A checkpoint can retire the WAL. Check the database after it and
+    # inspect each file only once, without an is_file/stat race.
+    for name in ("beads.db-wal", "beads.db"):
         tracker = path.with_name(name)
-        if tracker.is_file() and tracker.stat().st_mtime_ns > modified:
+        try:
+            info = tracker.stat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISREG(info.st_mode) and info.st_mtime_ns > modified:
             if clean_export(path):
                 return
             raise ValueError(

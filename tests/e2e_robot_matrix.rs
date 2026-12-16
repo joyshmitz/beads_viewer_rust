@@ -428,6 +428,26 @@ fn e2e_robot_next_pretty_json_changes_layout() {
 }
 
 #[test]
+fn e2e_robot_next_json_stats_match_compact_output() {
+    let output = bvr()
+        .env_remove("TOON_STATS")
+        .env("BV_PRETTY_JSON", "0")
+        .args(["--robot-next", "--stats", "--beads-file", FIXTURE])
+        .assert()
+        .success();
+    let stdout = std::str::from_utf8(&output.get_output().stdout).unwrap();
+    let json: Value = serde_json::from_str(stdout).expect("JSON on stdout");
+    assert_eq!(json["output_format"], "json");
+    let bytes = stdout.trim().len();
+    let expected = format!("JSON: ~{} tokens ({bytes} bytes)", bytes.div_ceil(4));
+    let stderr = String::from_utf8_lossy(&output.get_output().stderr);
+    assert!(
+        stderr.contains(&expected),
+        "expected {expected}, got {stderr}"
+    );
+}
+
+#[test]
 fn e2e_robot_next_toon_stats_can_be_enabled_via_env() {
     let output = bvr()
         .env("TOON_STATS", "1")
@@ -440,9 +460,25 @@ fn e2e_robot_next_toon_stats_can_be_enabled_via_env() {
         String::from_utf8_lossy(&output.stderr)
     );
 
+    // Re-encoding TOON as JSON can change number formatting. Use this
+    // invocation's reported JSON count and measure its actual TOON bytes.
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("TOON"));
-    assert!(stderr.contains("savings"));
+    let json_tokens: usize = stderr
+        .lines()
+        .find_map(|line| line.strip_prefix("[stats] JSON~")?.split_once(' '))
+        .expect("JSON token estimate")
+        .0
+        .parse()
+        .unwrap();
+    assert!(json_tokens > 0);
+    let toon = std::str::from_utf8(&output.stdout).unwrap().trim();
+    let toon_tokens = toon.len().div_ceil(4);
+    let savings = json_tokens.saturating_sub(toon_tokens) * 100 / json_tokens;
+    let expected = format!("JSON~{json_tokens} tok, TOON~{toon_tokens} tok ({savings}% savings)");
+    assert!(
+        stderr.contains(&expected),
+        "expected {expected}, got {stderr}"
+    );
 }
 
 #[test]

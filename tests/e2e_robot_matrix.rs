@@ -295,6 +295,35 @@ fn e2e_robot_overview() {
 }
 
 #[test]
+fn e2e_robot_orient_matches_overview_and_keeps_distinct_fronts() {
+    // Omit updated_at so elapsed seconds cannot affect staleness scores.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("labels.jsonl");
+    fs::write(
+        &path,
+        r#"{"id":"A","title":"Core","status":"open","priority":0,"issue_type":"task","labels":["core"]}
+{"id":"B","title":"Fix","status":"open","priority":2,"issue_type":"bug","labels":["ui"]}
+{"id":"C","title":"Guide","status":"open","priority":3,"issue_type":"docs","labels":["docs"]}"#,
+    )
+    .unwrap();
+    let snapshot = |flag: &str| {
+        let mut output = run_robot(&[flag], path.to_str().unwrap());
+        assert_valid_envelope(&output);
+        output.as_object_mut().unwrap().remove("generated_at");
+        output
+    };
+    let orient = snapshot("--robot-orient");
+    assert_eq!(orient, snapshot("--robot-overview"));
+    assert_eq!(orient["top_pick"]["id"], "A");
+    let fronts = orient["fronts"].as_array().expect("two other labels");
+    assert_eq!(fronts.len(), 2);
+    assert_eq!(fronts[0]["label"], "docs");
+    assert_eq!(fronts[0]["representative"]["id"], "C");
+    assert_eq!(fronts[1]["label"], "ui");
+    assert_eq!(fronts[1]["representative"]["id"], "B");
+}
+
+#[test]
 fn e2e_robot_next_toon_round_trips_via_library_decoder() {
     let output = run_robot_raw(&["--robot-next", "--format", "toon"], FIXTURE);
     assert!(

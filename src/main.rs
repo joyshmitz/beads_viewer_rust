@@ -11024,24 +11024,22 @@ mod tests {
         });
         let output = super::build_robot_overview_output(&issues, &analyzer, &triage.result);
 
-        // With 3 open issues across 3 labels, fronts should be populated.
-        // The global top_pick's label is excluded from fronts to avoid redundancy,
-        // so we expect at most 2 fronts.
-        assert!(output.fronts.len() <= 3);
+        // Each issue has its own label. Only the global pick is excluded.
+        let pick = output.top_pick.as_ref().expect("one global pick");
+        assert_eq!(output.fronts.len(), 2);
         for front in &output.fronts {
             assert!(!front.label.is_empty());
             assert!(!front.representative.id.is_empty());
-            // Each front's representative should differ from the global top pick.
-            if let Some(ref pick) = output.top_pick {
-                assert_ne!(front.representative.id, pick.id);
-            }
+            assert_ne!(front.representative.id, pick.id);
+            assert_eq!(front.open_count, 1);
         }
+        assert_ne!(
+            output.fronts[0].representative.id,
+            output.fronts[1].representative.id
+        );
 
-        // Verify JSON serialization includes fronts when non-empty.
         let json = serde_json::to_value(&output).unwrap();
-        if !output.fronts.is_empty() {
-            assert!(json["fronts"].is_array());
-        }
+        assert_eq!(json["fronts"].as_array().unwrap().len(), 2);
         assert!(json["usage_hints"].is_array());
     }
 

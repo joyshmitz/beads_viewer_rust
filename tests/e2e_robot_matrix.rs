@@ -526,6 +526,7 @@ fn e2e_robot_delivery_limit_only_caps_ordered_milestones() {
 {"id":"B","title":"Sooner","status":"open","priority":2,"issue_type":"task","due_date":"2000-01-01T00:00:00Z"}"#,
     )
     .unwrap();
+    let baseline = run_robot(&["--robot-delivery"], path.to_str().unwrap());
     for (flags, ids) in [
         (&["--robot-delivery"][..], vec!["B", "A"]),
         (&["--robot-delivery", "--insight-limit=1"], vec!["B"]),
@@ -534,6 +535,10 @@ fn e2e_robot_delivery_limit_only_caps_ordered_milestones() {
         let out = run_robot(flags, path.to_str().unwrap());
         assert_eq!(out["open_issues"], 2);
         assert_eq!(out["window_days"], 14);
+        for field in ["flow_distribution", "urgency_profile"] {
+            assert!(baseline[field].as_array().is_some_and(|v| !v.is_empty()));
+            assert_eq!(out[field], baseline[field]);
+        }
         let actual: Vec<_> = out["milestone_pressure"]
             .as_array()
             .unwrap()

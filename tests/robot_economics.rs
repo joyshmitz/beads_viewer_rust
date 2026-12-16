@@ -112,6 +112,59 @@ fn economics_limits_open_blockers_before_projecting_cost() {
             .collect();
         assert_eq!(ids, expected);
         assert_eq!(value["inputs"]["open_issues"], 5);
+        assert_eq!(value["projections"]["burn_rate_per_day"], 80.0);
+        assert_eq!(
+            value["projections"]["cost_of_delay"][0],
+            json!({"id":"B", "title":"Issue B", "dependents_count":2, "rate_per_day":80.0})
+        );
+    }
+}
+
+#[test]
+fn default_limits_truncate_only_lists_at_twenty() {
+    let dir = tempfile::tempdir().unwrap();
+    let ids: Vec<_> = (0..21).map(|i| format!("A-{i:02}")).collect();
+    let mut issues: Vec<_> = ids
+        .iter()
+        .map(|id| {
+            let mut item = issue(id, "open", &[]);
+            item["due_date"] = json!("2000-01-01T00:00:00Z");
+            item
+        })
+        .collect();
+    let blockers: Vec<_> = ids.iter().map(String::as_str).collect();
+    issues.push(issue("dependent", "open", &blockers));
+    let path = dir.path().join("economics.json");
+    fs::write(&path, r#"{"hourly_rate":10,"hours_per_day":8}"#).unwrap();
+    for (flags, count) in [(&[][..], 20), (&["--insight-limit=21"], 21)] {
+        let out = economics_command(dir.path(), &issues)
+            .arg("--economics-overlay")
+            .arg(&path)
+            .args(flags)
+            .assert()
+            .success();
+        let econ: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+        let out = support::bvr()
+            .args(["--robot-delivery", "--beads-file"])
+            .arg(dir.path().join("issues.jsonl"))
+            .args(flags)
+            .assert()
+            .success();
+        let delivery: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+        assert_eq!(econ["inputs"]["open_issues"], 22);
+        assert_eq!(delivery["open_issues"], 22);
+        for list in [
+            &econ["projections"]["cost_of_delay"],
+            &delivery["milestone_pressure"],
+        ] {
+            let actual: Vec<_> = list
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["id"].as_str().unwrap())
+                .collect();
+            assert_eq!(actual, blockers[..count]);
+        }
     }
 }
 
@@ -137,6 +190,12 @@ fn economics_large_window_includes_old_closures_without_calendar_underflow() {
     assert_eq!(value["inputs"]["throughput_window_days"], u32::MAX);
     assert_eq!(value["inputs"]["closed_in_window"], 1);
     assert_eq!(value["guards"]["zero_throughput"], false);
+    assert!(
+        value["projections"]["throughput_issues_per_day"]
+            .as_f64()
+            .unwrap()
+            > 0.0
+    );
 }
 
 #[test]
@@ -160,13 +219,71 @@ fn economics_rejects_nonfinite_projections_before_writing_json() {
         ),
     ] {
         fs::write(&overlay, settings).unwrap();
-        economics_command(dir.path(), std::slice::from_ref(&task))
-            .arg("--economics-overlay")
-            .arg(&overlay)
-            .assert()
-            .code(1)
-            .stdout("")
-            .stderr(predicates::str::contains(field));
+        for format in ["json", "toon"] {
+            economics_command(dir.path(), std::slice::from_ref(&task))
+                .args(["--format", format, "--economics-overlay"])
+                .arg(&overlay)
+                .assert()
+                .code(1)
+                .stdout("")
+                .stderr(predicates::str::contains(field));
+        }
+    }
+}
+
+#[test]
+fn large_finite_team_rate_is_not_multiplied_by_dependents() {
+    let dir = tempfile::tempdir().unwrap();
+    let overlay = dir.path().join("economics.json");
+    fs::write(&overlay, r#"{"hourly_rate":1e308,"hours_per_day":1}"#).unwrap();
+    let out = economics_command(
+        dir.path(),
+        &[
+            issue("A", "open", &[]),
+            issue("B", "open", &["A"]),
+            issue("C", "open", &["A"]),
+        ],
+    )
+    .arg("--economics-overlay")
+    .arg(&overlay)
+    .assert()
+    .success();
+    let value: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    let blocker = &value["projections"]["cost_of_delay"][0];
+    assert_eq!(blocker["dependents_count"], 2);
+    assert_eq!(blocker["rate_per_day"], 1e308);
+}
+
+#[test]
+fn positive_projection_must_not_underflow_to_a_reported_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    let overlay = dir.path().join("economics.json");
+    let mut task = issue("A", "open", &[]);
+    task["estimated_minutes"] = json!(1);
+    for (settings, field) in [
+        (
+            r#"{"hourly_rate":1e-200,"hours_per_day":1e-200}"#,
+            "burn_rate_per_day",
+        ),
+        (
+            r#"{"hourly_rate":1e-323,"hours_per_day":1}"#,
+            "cost_to_complete",
+        ),
+        (
+            r#"{"hourly_rate":1e-200,"hours_per_day":1,"budget_envelope":1e200}"#,
+            "budget_utilization_pct",
+        ),
+    ] {
+        fs::write(&overlay, settings).unwrap();
+        for format in ["json", "toon"] {
+            economics_command(dir.path(), std::slice::from_ref(&task))
+                .args(["--format", format, "--economics-overlay"])
+                .arg(&overlay)
+                .assert()
+                .code(1)
+                .stdout("")
+                .stderr(predicates::str::contains(field));
+        }
     }
 }
 
@@ -174,23 +291,22 @@ fn economics_rejects_nonfinite_projections_before_writing_json() {
 fn economics_zero_budget_preserves_the_amount_without_dividing_by_zero() {
     let dir = tempfile::tempdir().unwrap();
     let overlay = dir.path().join("economics.json");
-    fs::write(
-        &overlay,
-        r#"{"hourly_rate":0,"hours_per_day":6,"budget_envelope":0}"#,
-    )
-    .unwrap();
     let mut task = issue("A", "open", &[]);
     task["estimated_minutes"] = json!(60);
-    let out = economics_command(dir.path(), &[task])
-        .arg("--economics-overlay")
-        .arg(&overlay)
-        .assert()
-        .success();
-    let value: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
-    assert_eq!(value["inputs"]["budget_envelope"], 0.0);
-    assert_eq!(value["guards"]["no_budget_envelope"], false);
-    assert_eq!(value["projections"]["cost_to_complete"], 0.0);
-    assert!(value["projections"].get("budget_utilization_pct").is_none());
+    for rate in [0.0, 100.0] {
+        let settings = json!({"hourly_rate":rate, "hours_per_day":6, "budget_envelope":0});
+        fs::write(&overlay, settings.to_string()).unwrap();
+        let out = economics_command(dir.path(), std::slice::from_ref(&task))
+            .arg("--economics-overlay")
+            .arg(&overlay)
+            .assert()
+            .success();
+        let value: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+        assert_eq!(value["inputs"]["budget_envelope"], 0.0);
+        assert_eq!(value["guards"]["no_budget_envelope"], false);
+        assert_eq!(value["projections"]["cost_to_complete"], rate);
+        assert!(value["projections"].get("budget_utilization_pct").is_none());
+    }
 }
 
 #[test]

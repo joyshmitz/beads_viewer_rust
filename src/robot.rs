@@ -835,7 +835,7 @@ fn robot_command_docs() -> BTreeMap<&'static str, CmdDoc> {
             "robot-economics",
             CmdDoc {
                 flag: "--robot-economics",
-                description: "Operating-cost projections from a JSON overlay. --insight-limit caps cost_of_delay (default 20, minimum 1). A zero budget is distinct from an absent budget. Neither has a utilization fraction.",
+                description: "Operating-cost projections from a JSON overlay. --insight-limit caps cost_of_delay (default 20, minimum 1). Open blockers are ranked by graph reach including historical dependents. Each rate_per_day is the team rate. A zero budget is distinct from an absent budget. Neither has a utilization fraction.",
                 key_fields: vec![
                     "schema_version",
                     "overlay_hash",

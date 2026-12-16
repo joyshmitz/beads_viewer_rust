@@ -69,12 +69,13 @@ pub struct EconomicsOverlay {
 
 impl EconomicsOverlay {
     pub fn from_json_str(raw: &str) -> Result<Self, String> {
-        serde_json::from_str::<Self>(raw)
-            .map_err(|error| format!("failed to parse economics overlay JSON: {error}"))
-            .and_then(Self::validated)
+        let overlay = serde_json::from_str::<Self>(raw)
+            .map_err(|error| format!("failed to parse economics overlay JSON: {error}"))?;
+        overlay.validate()?;
+        Ok(overlay)
     }
 
-    fn validated(self) -> Result<Self, String> {
+    fn validate(&self) -> Result<(), String> {
         if !self.hourly_rate.is_finite() || self.hourly_rate < 0.0 {
             return Err(format!(
                 "economics overlay: hourly_rate must be finite and non-negative (got {})",
@@ -100,7 +101,7 @@ impl EconomicsOverlay {
         {
             return Err("economics overlay: throughput_window_days must be > 0".to_string());
         }
-        Ok(self)
+        Ok(())
     }
 
     /// Canonical SHA256 hash of the overlay content. The hash lets consumers
@@ -239,33 +240,17 @@ pub struct RobotEconomicsOutput {
     pub schema_version: &'static str,
     pub overlay_hash: String,
     pub inputs: EconomicsInputs,
-    #[serde(serialize_with = "serialize_projections")]
     pub projections: EconomicsProjections,
     pub guards: EconomicsGuards,
 }
 
-// JSON would silently turn an overflow into null. Check the derived values
-// before either the JSON or TOON renderer can publish a misleading forecast.
-fn serialize_projections<S: serde::Serializer>(
-    projections: &EconomicsProjections,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    for (field, value) in [
-        ("burn_rate_per_day", Some(projections.burn_rate_per_day)),
-        (
-            "throughput_issues_per_day",
-            Some(projections.throughput_issues_per_day),
-        ),
-        ("cost_to_complete", projections.cost_to_complete),
-        ("budget_utilization_pct", projections.budget_utilization_pct),
-    ] {
-        if value.is_some_and(|number| !number.is_finite()) {
-            return Err(serde::ser::Error::custom(format_args!(
-                "economics: {field} exceeds the finite numeric range"
-            )));
-        }
+// Reject an unrepresentable result before it becomes JSON null or an
+// apparent zero. Both have distinct meanings in the projection contract.
+fn checked_amount(field: &str, value: f64, positive: bool) -> Result<f64, String> {
+    if !value.is_finite() || (positive && value == 0.0) {
+        return Err(format!("economics: {field} is outside the numeric range"));
     }
-    projections.serialize(serializer)
+    Ok(value)
 }
 
 /// Schema version for the robot-economics payload. Bump when any field is
@@ -273,7 +258,13 @@ fn serialize_projections<S: serde::Serializer>(
 /// require a bump.
 pub const ECONOMICS_SCHEMA_VERSION: &str = "1";
 
-pub fn compute_economics(computation: EconomicsComputation<'_>) -> RobotEconomicsOutput {
+/// Compute the financial report from the issue snapshot and the supplied overlay.
+///
+/// # Errors
+/// Returns an error for invalid inputs or an unrepresentable projection.
+pub fn compute_economics(
+    computation: EconomicsComputation<'_>,
+) -> Result<RobotEconomicsOutput, String> {
     let EconomicsComputation {
         issues,
         overlay,
@@ -281,6 +272,7 @@ pub fn compute_economics(computation: EconomicsComputation<'_>) -> RobotEconomic
         now,
         cost_of_delay_limit,
     } = computation;
+    overlay.validate()?;
 
     // A caller can supply a ranking computed before a blocker was closed.
     // Index just the candidates so the guard stays small on long histories.
@@ -332,7 +324,11 @@ pub fn compute_economics(computation: EconomicsComputation<'_>) -> RobotEconomic
     let throughput_issues_per_day = closed_in_window as f64 / window_days as f64;
 
     // Burn rate: pure arithmetic, independent of graph state.
-    let burn_rate_per_day = overlay.hourly_rate * overlay.hours_per_day;
+    let burn_rate_per_day = checked_amount(
+        "burn_rate_per_day",
+        overlay.hourly_rate * overlay.hours_per_day,
+        overlay.hourly_rate > 0.0 && overlay.hours_per_day > 0.0,
+    )?;
 
     // Guards gate the cost-to-complete calculation. Both tripped → None.
     let estimate_coverage_below_threshold =
@@ -354,22 +350,32 @@ pub fn compute_economics(computation: EconomicsComputation<'_>) -> RobotEconomic
         };
         let uncovered_count = open_count.saturating_sub(open_with_estimates.len());
         let total_minutes = known_minutes as f64 + (avg_minutes * uncovered_count as f64);
-        Some((total_minutes / 60.0) * overlay.hourly_rate)
+        Some(checked_amount(
+            "cost_to_complete",
+            (total_minutes / 60.0) * overlay.hourly_rate,
+            total_minutes > 0.0 && overlay.hourly_rate > 0.0,
+        )?)
     } else if !zero_throughput && !project_too_young_for_throughput {
         // Throughput-based fallback: how many days to burn through open work
         // at the observed rate, times the burn rate.
         let days_remaining = open_count as f64 / throughput_issues_per_day;
-        Some(days_remaining * burn_rate_per_day)
+        Some(checked_amount(
+            "cost_to_complete",
+            days_remaining * burn_rate_per_day,
+            days_remaining > 0.0 && burn_rate_per_day > 0.0,
+        )?)
     } else {
         None
     };
 
-    let budget_utilization_pct = overlay.budget_envelope.and_then(|envelope| {
-        if envelope <= 0.0 {
-            return None;
-        }
-        cost_to_complete.map(|remaining| remaining / envelope)
-    });
+    let budget_utilization_pct = match (cost_to_complete, overlay.budget_envelope) {
+        (Some(remaining), Some(budget)) if budget > 0.0 => Some(checked_amount(
+            "budget_utilization_pct",
+            remaining / budget,
+            remaining > 0.0,
+        )?),
+        _ => None,
+    };
 
     // `cost_of_delay`: one entry per top blocker (by dependents_count), each
     // carrying the team burn rate. The rate is the *team's* per-day cost,
@@ -420,14 +426,14 @@ pub fn compute_economics(computation: EconomicsComputation<'_>) -> RobotEconomic
         no_budget_envelope: overlay.budget_envelope.is_none(),
     };
 
-    RobotEconomicsOutput {
+    Ok(RobotEconomicsOutput {
         envelope: crate::robot::envelope(issues),
         schema_version: ECONOMICS_SCHEMA_VERSION,
         overlay_hash: overlay.canonical_hash(),
         inputs,
         projections,
         guards,
-    }
+    })
 }
 
 fn project_age_days(issues: &[Issue], now: DateTime<Utc>) -> i64 {
@@ -498,8 +504,45 @@ mod tests {
             bottlenecks: &[],
             now,
             cost_of_delay_limit: 20,
-        });
+        })
+        .unwrap();
         assert_eq!(output.projections.burn_rate_per_day, 600.0);
+    }
+
+    #[test]
+    fn throughput_counts_both_window_edges_and_rejects_an_invalid_typed_overlay() {
+        let now = Utc.with_ymd_and_hms(2026, 4, 20, 0, 0, 0).unwrap();
+        let start = now - Duration::days(30);
+        let closed = |id, time| {
+            let mut item = issue(id, "closed", 2, start - Duration::days(1));
+            item.closed_at = Some(time);
+            item
+        };
+        let issues = [
+            closed("old", start - Duration::nanoseconds(1)),
+            closed("first", start),
+            closed("last", now),
+            closed("future", now + Duration::nanoseconds(1)),
+        ];
+        let compute = |overlay: &EconomicsOverlay| {
+            compute_economics(EconomicsComputation {
+                issues: &issues,
+                overlay,
+                bottlenecks: &[],
+                now,
+                cost_of_delay_limit: 20,
+            })
+        };
+        let mut overlay = overlay_basic();
+        let output = compute(&overlay).unwrap();
+        assert_eq!(output.inputs.closed_in_window, 2);
+        assert_eq!(output.projections.throughput_issues_per_day, 2.0 / 30.0);
+        overlay.throughput_window_days = Some(0);
+        assert!(
+            compute(&overlay)
+                .unwrap_err()
+                .contains("throughput_window_days")
+        );
     }
 
     #[test]
@@ -555,7 +598,8 @@ mod tests {
             bottlenecks: &[],
             now,
             cost_of_delay_limit: 20,
-        });
+        })
+        .unwrap();
         assert!(output.guards.zero_throughput);
         assert_eq!(output.projections.throughput_issues_per_day, 0.0);
     }
@@ -570,7 +614,8 @@ mod tests {
             bottlenecks: &[],
             now,
             cost_of_delay_limit: 20,
-        });
+        })
+        .unwrap();
         assert!(output.guards.project_too_young_for_throughput);
         assert_eq!(output.inputs.project_age_days, 3);
     }
@@ -591,7 +636,8 @@ mod tests {
             bottlenecks: &[],
             now,
             cost_of_delay_limit: 20,
-        });
+        })
+        .unwrap();
         assert!(output.guards.estimate_coverage_below_threshold);
         assert!(
             (output.inputs.estimate_coverage_pct - (1.0 / 3.0)).abs() < 1e-9,
@@ -617,7 +663,8 @@ mod tests {
             bottlenecks: &[],
             now,
             cost_of_delay_limit: 20,
-        });
+        })
+        .unwrap();
         assert_eq!(output.projections.cost_to_complete, Some(200.0));
         assert!(!output.guards.estimate_coverage_below_threshold);
     }
@@ -647,7 +694,8 @@ mod tests {
             bottlenecks: &[],
             now,
             cost_of_delay_limit: 20,
-        });
+        })
+        .unwrap();
         // Throughput fallback: open / rate * burn
         // = 2 / 0.2 * 600 = 6000
         let cost = output.projections.cost_to_complete.expect("cost");
@@ -666,7 +714,8 @@ mod tests {
             bottlenecks: &[],
             now,
             cost_of_delay_limit: 20,
-        });
+        })
+        .unwrap();
         assert!(output.projections.cost_to_complete.is_none());
         assert!(output.guards.estimate_coverage_below_threshold);
         assert!(output.guards.project_too_young_for_throughput);
@@ -692,7 +741,8 @@ mod tests {
             bottlenecks: &bottlenecks,
             now,
             cost_of_delay_limit: 1,
-        });
+        })
+        .unwrap();
         let entries = output.projections.cost_of_delay;
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].id, "A");
@@ -721,7 +771,8 @@ mod tests {
             bottlenecks: &bottlenecks,
             now,
             cost_of_delay_limit: 20,
-        });
+        })
+        .unwrap();
         assert_eq!(output.projections.cost_of_delay.len(), 2);
         for entry in &output.projections.cost_of_delay {
             assert_eq!(
@@ -757,7 +808,8 @@ mod tests {
             bottlenecks: &bottlenecks,
             now,
             cost_of_delay_limit: 20,
-        });
+        })
+        .unwrap();
         let ids: Vec<&str> = output
             .projections
             .cost_of_delay
@@ -788,7 +840,8 @@ mod tests {
             bottlenecks: &bottlenecks,
             now,
             cost_of_delay_limit: 20,
-        });
+        })
+        .unwrap();
         assert_eq!(output.projections.cost_of_delay.len(), 1);
         assert_eq!(output.projections.cost_of_delay[0].id, "B-hi");
     }
@@ -809,7 +862,8 @@ mod tests {
             bottlenecks: &bottlenecks,
             now,
             cost_of_delay_limit: 3,
-        });
+        })
+        .unwrap();
         assert_eq!(output.projections.cost_of_delay.len(), 3);
     }
 
@@ -826,7 +880,8 @@ mod tests {
             bottlenecks: &[],
             now,
             cost_of_delay_limit: 20,
-        });
+        })
+        .unwrap();
         assert!(output.projections.budget_utilization_pct.is_none());
         assert!(output.guards.no_budget_envelope);
     }
@@ -844,14 +899,16 @@ mod tests {
             bottlenecks: &[],
             now,
             cost_of_delay_limit: 20,
-        });
+        })
+        .unwrap();
         let b = compute_economics(EconomicsComputation {
             issues: &issues,
             overlay: &overlay_basic(),
             bottlenecks: &[],
             now,
             cost_of_delay_limit: 20,
-        });
+        })
+        .unwrap();
         assert_eq!(a.overlay_hash, b.overlay_hash);
         assert_eq!(a.inputs.project_age_days, b.inputs.project_age_days);
         assert_eq!(
@@ -902,7 +959,8 @@ mod tests {
             bottlenecks: &top,
             now,
             cost_of_delay_limit: 20,
-        });
+        })
+        .unwrap();
         let ids: Vec<&str> = output
             .projections
             .cost_of_delay

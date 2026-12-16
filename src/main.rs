@@ -1224,7 +1224,7 @@ fn main() -> ExitCode {
             &open_titles,
             cli.insight_limit.max(1),
         );
-        let output = bvr::analysis::economics::compute_economics(
+        let output = match bvr::analysis::economics::compute_economics(
             bvr::analysis::economics::EconomicsComputation {
                 issues,
                 overlay: &overlay,
@@ -1232,7 +1232,13 @@ fn main() -> ExitCode {
                 now: Utc::now(),
                 cost_of_delay_limit: cli.insight_limit.max(1),
             },
-        );
+        ) {
+            Ok(output) => output,
+            Err(error) => {
+                eprintln!("error: {error}");
+                return ExitCode::from(1);
+            }
+        };
 
         if let Err(error) = emit_with_stats(cli.format, &output, cli.stats) {
             eprintln!("error: {error}");

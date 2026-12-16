@@ -12,7 +12,7 @@
 //! - Failure: ambiguous workspace, missing beads, corrupt JSONL, invalid flags.
 
 #[path = "support/discovery.rs"]
-mod discovery_fixture;
+pub mod discovery_fixture;
 mod support;
 
 use std::fs;

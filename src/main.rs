@@ -9845,6 +9845,9 @@ mod tests {
 
     #[test]
     fn load_issues_from_git_ref_preserves_underlying_cause() {
+        if super::discovery_fixture::has_source_override() {
+            return super::discovery_fixture::run_with_default_sources();
+        }
         let dir = super::discovery_fixture::isolated_tempdir();
         let root = dir.path();
         fs::create_dir_all(root.join(".beads")).expect("create beads dir");
@@ -9878,6 +9881,9 @@ mod tests {
 
     #[test]
     fn resolve_watch_export_paths_includes_workspace_config_file() {
+        if super::discovery_fixture::has_source_override() {
+            return super::discovery_fixture::run_with_default_sources();
+        }
         let dir = tempdir().expect("tempdir");
         let root = dir.path();
         let workspace_dir = root.join(".bv");
@@ -9998,6 +10004,9 @@ mod tests {
 
     #[test]
     fn reconcile_watch_export_paths_adds_new_workspace_repo_issue_file() {
+        if super::discovery_fixture::has_source_override() {
+            return super::discovery_fixture::run_with_default_sources();
+        }
         let dir = tempdir().expect("tempdir");
         let root = dir.path();
         let workspace_dir = root.join(".bv");
@@ -10412,6 +10421,9 @@ mod tests {
 
     #[test]
     fn load_issues_reports_workspace_search_guidance_when_no_sources_exist() {
+        if super::discovery_fixture::has_source_override() {
+            return super::discovery_fixture::run_with_default_sources();
+        }
         let temp = super::discovery_fixture::isolated_tempdir();
         let empty_root = temp.path().join("empty");
         fs::create_dir_all(&empty_root).expect("create empty root");

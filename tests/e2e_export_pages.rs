@@ -10,23 +10,20 @@
 //!
 //! Set BVR_E2E_ARTIFACT_DIR to capture per-scenario diagnostics.
 
-use assert_cmd::Command;
+mod support;
+
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command as ProcessCommand, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
+use support::bvr;
 
 const FIXTURE: &str = "tests/testdata/minimal.jsonl";
 const COMPLEX_FIXTURE: &str = "tests/testdata/synthetic_complex.jsonl";
 const E2E_ARTIFACT_DIR_ENV: &str = "BVR_E2E_ARTIFACT_DIR";
-
-fn bvr() -> Command {
-    let bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr");
-    Command::new(bin)
-}
 
 fn fresh_export_dir(label: &str) -> tempfile::TempDir {
     let dir = tempfile::Builder::new()
@@ -663,8 +660,7 @@ fn e2e_watch_export_detects_file_change_and_regenerates() {
         file.flush().expect("flush issue append");
     });
 
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr");
-    let mut child = ProcessCommand::new(bvr_bin)
+    let mut child = support::bvr_process()
         .arg("--export-pages")
         .arg(&export_path)
         .arg("--watch-export")
@@ -757,8 +753,7 @@ fn e2e_watch_export_failure_reports_last_good_served() {
         let _ = fs::remove_file(&beads_path_clone);
     });
 
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr");
-    let mut child = ProcessCommand::new(bvr_bin)
+    let mut child = support::bvr_process()
         .arg("--export-pages")
         .arg(&export_path)
         .arg("--watch-export")

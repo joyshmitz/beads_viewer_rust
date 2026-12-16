@@ -2270,6 +2270,9 @@ mod tests {
 
     #[test]
     fn get_beads_dir_finds_parent_directory() {
+        if discovery_fixture::has_source_override() {
+            return discovery_fixture::run_with_default_sources();
+        }
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
         std::fs::create_dir_all(root.join(".beads")).expect("create .beads");
@@ -2291,6 +2294,9 @@ mod tests {
 
     #[test]
     fn get_beads_dir_falls_back_to_main_repo_for_git_worktree() {
+        if discovery_fixture::has_source_override() {
+            return discovery_fixture::run_with_default_sources();
+        }
         let dir = discovery_fixture::isolated_tempdir();
         let root = dir.path();
         let main_repo = root.join("main-repo");
@@ -2314,6 +2320,9 @@ mod tests {
 
     #[test]
     fn get_beads_dir_ignores_malformed_intermediate_git_file_during_worktree_fallback() {
+        if discovery_fixture::has_source_override() {
+            return discovery_fixture::run_with_default_sources();
+        }
         let dir = discovery_fixture::isolated_tempdir();
         let root = dir.path();
         let main_repo = root.join("main-repo");
@@ -2362,6 +2371,9 @@ mod tests {
 
     #[test]
     fn find_workspace_issue_paths_collects_enabled_repo_sources() {
+        if discovery_fixture::has_source_override() {
+            return discovery_fixture::run_with_default_sources();
+        }
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
         std::fs::create_dir_all(root.join(".bv")).expect("create .bv");
@@ -2393,6 +2405,9 @@ mod tests {
 
     #[test]
     fn load_sprints_uses_nested_repo_path() {
+        if discovery_fixture::has_source_override() {
+            return discovery_fixture::run_with_default_sources();
+        }
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
         let beads_dir = root.join(".beads");
@@ -2484,6 +2499,9 @@ mod tests {
 
     #[test]
     fn load_workspace_issues_discovers_repos_from_common_layouts() {
+        if discovery_fixture::has_source_override() {
+            return discovery_fixture::run_with_default_sources();
+        }
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
         std::fs::create_dir_all(root.join(".bv")).expect("create .bv");
@@ -2518,6 +2536,9 @@ mod tests {
 
     #[test]
     fn load_workspace_issues_discovers_workspace_root_repo_when_pattern_matches_dot() {
+        if discovery_fixture::has_source_override() {
+            return discovery_fixture::run_with_default_sources();
+        }
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
         let root_name = workspace_root_repo_name(root);
@@ -2555,6 +2576,9 @@ mod tests {
 
     #[test]
     fn load_workspace_issues_namespaces_explicit_workspace_root_repo_path() {
+        if discovery_fixture::has_source_override() {
+            return discovery_fixture::run_with_default_sources();
+        }
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
         let root_name = workspace_root_repo_name(root);
@@ -2592,6 +2616,9 @@ mod tests {
 
     #[test]
     fn load_workspace_issues_namespaces_explicit_parent_segment_repo_path() {
+        if discovery_fixture::has_source_override() {
+            return discovery_fixture::run_with_default_sources();
+        }
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
         std::fs::create_dir_all(root.join(".bv")).expect("create .bv");
@@ -2625,6 +2652,9 @@ mod tests {
 
     #[test]
     fn load_workspace_issues_applies_default_beads_path_to_explicit_and_discovered_repos() {
+        if discovery_fixture::has_source_override() {
+            return discovery_fixture::run_with_default_sources();
+        }
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
         std::fs::create_dir_all(root.join(".bv")).expect("create .bv");
@@ -2706,6 +2736,9 @@ mod tests {
 
     #[test]
     fn load_workspace_issues_namespaces_ids_and_dependencies() {
+        if discovery_fixture::has_source_override() {
+            return discovery_fixture::run_with_default_sources();
+        }
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
 
@@ -2761,6 +2794,9 @@ mod tests {
 
     #[test]
     fn load_workspace_issues_continues_when_some_repos_fail() {
+        if discovery_fixture::has_source_override() {
+            return discovery_fixture::run_with_default_sources();
+        }
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
 
@@ -2794,6 +2830,9 @@ mod tests {
 
     #[test]
     fn workspace_sqlite_failure_preserves_the_source_error_when_no_fallback_can_be_read() {
+        if discovery_fixture::has_source_override() {
+            return discovery_fixture::run_with_default_sources();
+        }
         for unreadable_fallback in [false, true] {
             let dir = tempfile::tempdir().expect("workspace fixture");
             let root = dir.path();
@@ -2855,6 +2894,9 @@ mod tests {
 
     #[test]
     fn load_workspace_issues_errors_when_all_repos_fail() {
+        if discovery_fixture::has_source_override() {
+            return discovery_fixture::run_with_default_sources();
+        }
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
 
@@ -4443,6 +4485,9 @@ mod tests {
 
     #[test]
     fn select_issue_source_prefers_freshest_declared_store() {
+        if discovery_fixture::has_source_override() {
+            return discovery_fixture::run_with_default_sources();
+        }
         let dir = tempfile::tempdir().expect("tempdir");
         let beads = dir.path();
         std::fs::write(
@@ -4479,6 +4524,9 @@ mod tests {
 
     #[test]
     fn select_issue_source_without_metadata_uses_jsonl() {
+        if discovery_fixture::has_source_override() {
+            return discovery_fixture::run_with_default_sources();
+        }
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(
             dir.path().join("beads.jsonl"),
@@ -4493,6 +4541,9 @@ mod tests {
 
     #[test]
     fn corrupt_database_falls_back_to_jsonl_export() {
+        if discovery_fixture::has_source_override() {
+            return discovery_fixture::run_with_default_sources();
+        }
         let dir = tempfile::tempdir().expect("tempdir");
         let beads = dir.path();
         std::fs::write(
@@ -4516,6 +4567,9 @@ mod tests {
 
     #[test]
     fn sqlite_watch_paths_include_declared_and_discovered_jsonl_fallbacks() {
+        if discovery_fixture::has_source_override() {
+            return discovery_fixture::run_with_default_sources();
+        }
         for declared_jsonl in ["snapshot.jsonl", ""] {
             let dir = tempfile::tempdir().expect("tempdir");
             let beads = dir.path();
@@ -4561,6 +4615,9 @@ mod tests {
 
     #[test]
     fn sqlite_watch_paths_allow_a_database_without_any_jsonl_export() {
+        if discovery_fixture::has_source_override() {
+            return discovery_fixture::run_with_default_sources();
+        }
         let dir = tempfile::tempdir().expect("tempdir");
         let database = dir.path().join("beads.db");
         std::fs::write(
@@ -4578,6 +4635,9 @@ mod tests {
 
     #[test]
     fn bd_workspace_never_reads_stray_jsonl() {
+        if discovery_fixture::has_source_override() {
+            return discovery_fixture::run_with_default_sources();
+        }
         let dir = tempfile::tempdir().expect("tempdir");
         let beads = dir.path().join(".beads");
         std::fs::create_dir_all(beads.join("embeddeddolt")).expect("dolt dir");
@@ -4757,6 +4817,9 @@ mod tests {
 
     #[test]
     fn load_issues_from_path_dispatches_on_kind() {
+        if discovery_fixture::has_source_override() {
+            return discovery_fixture::run_with_default_sources();
+        }
         let dir = tempfile::tempdir().expect("tempdir");
         let db = dir.path().join("beads.db");
         write_br_sqlite(&db);

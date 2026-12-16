@@ -1,3 +1,5 @@
+mod support;
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -450,8 +452,7 @@ fn write_test_beads(repo_dir: &Path) {
 }
 
 fn bvr_cmd(repo_dir: &Path) -> Command {
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-    let mut command = Command::new(bvr_bin);
+    let mut command = support::bvr();
     command.current_dir(repo_dir);
     command
 }
@@ -540,8 +541,7 @@ fn wait_for_watch_startup(child: &mut std::process::Child) -> String {
 }
 
 fn run_watch_export_with_update(repo_dir: &Path, args: &[&str], update: impl FnOnce()) -> String {
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-    let mut child = ProcessCommand::new(bvr_bin)
+    let mut child = support::bvr_process()
         .current_dir(repo_dir)
         .args([
             "--export-pages",
@@ -1009,8 +1009,7 @@ fn export_pages_uses_workspace_root_hooks_when_repo_path_discovers_workspace() {
         "hooks:\n  pre-export:\n    - name: workspace-root\n      command: 'printf workspace > hook-ran.txt'\n",
     );
 
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-    let mut command = Command::new(bvr_bin);
+    let mut command = support::bvr();
     command
         .current_dir(&caller_dir)
         .arg("--repo-path")
@@ -1057,8 +1056,7 @@ fn export_pages_relative_export_path_uses_workspace_root_when_repo_path_discover
 "#,
     );
 
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-    let mut command = Command::new(bvr_bin);
+    let mut command = support::bvr();
     command
         .current_dir(&caller_dir)
         .arg("--repo-path")
@@ -1140,8 +1138,7 @@ fn preview_pages_relative_path_uses_workspace_root_when_repo_path_discovers_work
     let port = probe.local_addr().expect("probe addr").port();
     drop(probe);
 
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-    let mut child = ProcessCommand::new(bvr_bin)
+    let mut child = support::bvr_process()
         .current_dir(&caller_dir)
         .args([
             "--preview-pages",
@@ -1467,8 +1464,7 @@ fn watch_export_regenerates_after_change_and_keeps_repo_filter() {
         beads.flush().expect("flush append");
     });
 
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-    let mut child = ProcessCommand::new(bvr_bin)
+    let mut child = support::bvr_process()
         .current_dir(repo_dir)
         .args([
             "--export-pages",
@@ -1567,8 +1563,7 @@ fn watch_export_regenerates_after_workspace_change() {
         .expect("update workspace");
     });
 
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-    let mut child = ProcessCommand::new(bvr_bin)
+    let mut child = support::bvr_process()
         .current_dir(repo_dir)
         .args([
             "--export-pages",
@@ -1644,8 +1639,7 @@ fn watch_export_regenerates_after_delete_and_recreate() {
         .expect("rewrite beads file");
     });
 
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-    let mut child = ProcessCommand::new(bvr_bin)
+    let mut child = support::bvr_process()
         .current_dir(repo_dir)
         .args(["--export-pages", "pages-out", "--watch-export"])
         .env("BVR_WATCH_MAX_LOOPS", "40")
@@ -1704,8 +1698,7 @@ fn preview_pages_reports_session_diagnostics() {
     let port = probe.local_addr().expect("probe addr").port();
     drop(probe);
 
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-    let mut child = ProcessCommand::new(bvr_bin)
+    let mut child = support::bvr_process()
         .current_dir(repo_dir)
         .args(["--preview-pages", "bundle"])
         .env("BVR_PREVIEW_PORT", port.to_string())
@@ -1760,8 +1753,7 @@ fn preview_pages_request_limit_ignores_empty_preconnects() {
     let port = probe.local_addr().expect("probe addr").port();
     drop(probe);
 
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-    let mut child = ProcessCommand::new(bvr_bin)
+    let mut child = support::bvr_process()
         .current_dir(repo_dir)
         .args(["--preview-pages", "bundle"])
         .env("BVR_PREVIEW_PORT", port.to_string())
@@ -1816,8 +1808,7 @@ fn preview_pages_status_endpoint_reports_bundle_metadata() {
     let port = probe.local_addr().expect("probe addr").port();
     drop(probe);
 
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-    let mut child = ProcessCommand::new(bvr_bin)
+    let mut child = support::bvr_process()
         .current_dir(repo_dir)
         .args(["--preview-pages", "bundle"])
         .env("BVR_PREVIEW_PORT", port.to_string())
@@ -1874,8 +1865,7 @@ fn preview_pages_no_live_reload_omits_reload_script() {
     let port = probe.local_addr().expect("probe addr").port();
     drop(probe);
 
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-    let mut child = ProcessCommand::new(bvr_bin)
+    let mut child = support::bvr_process()
         .current_dir(repo_dir)
         .args(["--preview-pages", "bundle", "--no-live-reload"])
         .env("BVR_PREVIEW_PORT", port.to_string())
@@ -1916,8 +1906,7 @@ fn preview_pages_no_live_reload_disables_reload_endpoint() {
     let port = probe.local_addr().expect("probe addr").port();
     drop(probe);
 
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-    let mut child = ProcessCommand::new(bvr_bin)
+    let mut child = support::bvr_process()
         .current_dir(repo_dir)
         .args(["--preview-pages", "bundle", "--no-live-reload"])
         .env("BVR_PREVIEW_PORT", port.to_string())
@@ -1964,8 +1953,7 @@ fn preview_pages_serves_directory_index_without_trailing_slash() {
     let port = probe.local_addr().expect("probe addr").port();
     drop(probe);
 
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-    let mut child = ProcessCommand::new(bvr_bin)
+    let mut child = support::bvr_process()
         .current_dir(repo_dir)
         .args(["--preview-pages", "bundle"])
         .env("BVR_PREVIEW_PORT", port.to_string())
@@ -2010,8 +1998,7 @@ fn preview_pages_handles_sigterm_gracefully() {
     let port = probe.local_addr().expect("probe addr").port();
     drop(probe);
 
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-    let mut child = ProcessCommand::new(bvr_bin)
+    let mut child = support::bvr_process()
         .current_dir(repo_dir)
         .args(["--preview-pages", "bundle"])
         .env("BVR_PREVIEW_PORT", port.to_string())
@@ -2938,7 +2925,7 @@ mod preview_transfers {
             let probe = TcpListener::bind(("127.0.0.1", 0)).expect("reserve preview port");
             let port = probe.local_addr().expect("preview address").port();
             drop(probe);
-            let mut command = ProcessCommand::new(assert_cmd::cargo::cargo_bin!("bvr"));
+            let mut command = super::support::bvr_process();
             command.arg("--preview-pages").arg(bundle);
             if !live_reload {
                 command.arg("--no-live-reload");
@@ -3231,7 +3218,7 @@ mod preview_transfers {
             writeln!(input).expect("issue newline");
         }
         drop(input);
-        Command::new(assert_cmd::cargo::cargo_bin!("bvr"))
+        super::support::bvr()
             .current_dir(root)
             .args([
                 "--export-pages",

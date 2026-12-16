@@ -1,3 +1,5 @@
+mod support;
+
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -20,8 +22,7 @@ fn write_hooks(repo_dir: &Path, yaml: &str) {
 }
 
 fn bvr_cmd(repo_dir: &Path) -> Command {
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-    let mut command = Command::new(bvr_bin);
+    let mut command = support::bvr();
     command.current_dir(repo_dir);
     command
 }
@@ -179,8 +180,7 @@ fn export_md_hooks_run_from_repo_path_when_invoked_elsewhere() {
         "hooks:\n  pre-export:\n    - name: relative-cwd\n      command: 'printf repo > hook-ran.txt'\n",
     );
 
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-    let mut command = Command::new(bvr_bin);
+    let mut command = support::bvr();
     command
         .current_dir(&caller_dir)
         .arg("--repo-path")
@@ -224,8 +224,7 @@ fn export_md_uses_workspace_root_hooks_when_repo_path_discovers_workspace() {
         "hooks:\n  pre-export:\n    - name: workspace-root\n      command: 'printf workspace > hook-ran.txt'\n",
     );
 
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-    let mut command = Command::new(bvr_bin);
+    let mut command = support::bvr();
     command
         .current_dir(&caller_dir)
         .arg("--repo-path")
@@ -272,8 +271,7 @@ fn export_md_relative_export_path_uses_workspace_root_when_repo_path_discovers_w
 "#,
     );
 
-    let bvr_bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-    let mut command = Command::new(bvr_bin);
+    let mut command = support::bvr();
     command
         .current_dir(&caller_dir)
         .arg("--repo-path")

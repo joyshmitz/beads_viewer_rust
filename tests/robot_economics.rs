@@ -145,6 +145,7 @@ fn default_limits_truncate_only_lists_at_twenty() {
             .success();
         let econ: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
         let out = support::bvr()
+            .current_dir(dir.path())
             .args(["--robot-delivery", "--beads-file"])
             .arg(dir.path().join("issues.jsonl"))
             .args(flags)
@@ -261,6 +262,7 @@ fn positive_projection_must_not_underflow_to_a_reported_zero() {
     let mut task = issue("A", "open", &[]);
     task["estimated_minutes"] = json!(1);
     for (settings, field) in [
+        (r#"{"hourly_rate":1e-500,"hours_per_day":1}"#, "hourly_rate"),
         (
             r#"{"hourly_rate":1e-200,"hours_per_day":1e-200}"#,
             "burn_rate_per_day",

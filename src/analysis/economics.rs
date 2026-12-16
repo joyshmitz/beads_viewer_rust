@@ -19,6 +19,7 @@
 
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 
@@ -69,9 +70,39 @@ pub struct EconomicsOverlay {
 
 impl EconomicsOverlay {
     pub fn from_json_str(raw: &str) -> Result<Self, String> {
-        let overlay = serde_json::from_str::<Self>(raw)
+        let mut overlay = serde_json::from_str::<Self>(raw)
             .map_err(|error| format!("failed to parse economics overlay JSON: {error}"))?;
         overlay.validate()?;
+        // A nonzero JSON number such as 1e-500 can deserialize to 0.0.
+        // Inspect only zero-valued fields, retaining the original token so
+        // the exponent of an actual zero (e.g. -0e22) cannot fool the check.
+        if overlay.hourly_rate == 0.0
+            || overlay.hours_per_day == 0.0
+            || overlay.budget_envelope == Some(0.0)
+        {
+            let fields: BTreeMap<String, &RawValue> = serde_json::from_str(raw)
+                .map_err(|error| format!("invalid economics overlay object: {error}"))?;
+            for (field, value) in [
+                ("hourly_rate", Some(&mut overlay.hourly_rate)),
+                ("hours_per_day", Some(&mut overlay.hours_per_day)),
+                ("budget_envelope", overlay.budget_envelope.as_mut()),
+            ] {
+                if let Some(number) = value
+                    && *number == 0.0
+                {
+                    let token = fields
+                        .get(field)
+                        .ok_or_else(|| format!("missing {field}"))?;
+                    let mantissa = token.get().split(['e', 'E']).next().unwrap_or_default();
+                    if mantissa.bytes().any(|b| matches!(b, b'1'..=b'9')) {
+                        return Err(format!(
+                            "economics overlay: {field} is too small to represent"
+                        ));
+                    }
+                    *number = 0.0;
+                }
+            }
+        }
         Ok(overlay)
     }
 
@@ -108,14 +139,15 @@ impl EconomicsOverlay {
     /// spot drift when the same beads state is evaluated against a different
     /// overlay across runs. 16 hex chars matches `RobotEnvelope::data_hash`.
     pub fn canonical_hash(&self) -> String {
+        let bytes = |value| canonical_zero(value).to_le_bytes();
         let mut hasher = Sha256::new();
-        hasher.update(self.hourly_rate.to_bits().to_le_bytes());
+        hasher.update(bytes(self.hourly_rate));
         hasher.update(b"\x1f");
-        hasher.update(self.hours_per_day.to_bits().to_le_bytes());
+        hasher.update(bytes(self.hours_per_day));
         hasher.update(b"\x1f");
         if let Some(envelope) = self.budget_envelope {
             hasher.update(b"E");
-            hasher.update(envelope.to_bits().to_le_bytes());
+            hasher.update(bytes(envelope));
         } else {
             hasher.update(b"e");
         }
@@ -244,13 +276,17 @@ pub struct RobotEconomicsOutput {
     pub guards: EconomicsGuards,
 }
 
+fn canonical_zero(number: f64) -> f64 {
+    if number == 0.0 { 0.0 } else { number }
+}
+
 // Reject an unrepresentable result before it becomes JSON null or an
 // apparent zero. Both have distinct meanings in the projection contract.
 fn checked_amount(field: &str, value: f64, positive: bool) -> Result<f64, String> {
     if !value.is_finite() || (positive && value == 0.0) {
         return Err(format!("economics: {field} is outside the numeric range"));
     }
-    Ok(value)
+    Ok(canonical_zero(value))
 }
 
 /// Schema version for the robot-economics payload. Bump when any field is
@@ -400,9 +436,9 @@ pub fn compute_economics(
         .collect::<Vec<_>>();
 
     let inputs = EconomicsInputs {
-        hourly_rate: overlay.hourly_rate,
-        hours_per_day: overlay.hours_per_day,
-        budget_envelope: overlay.budget_envelope,
+        hourly_rate: canonical_zero(overlay.hourly_rate),
+        hours_per_day: canonical_zero(overlay.hours_per_day),
+        budget_envelope: overlay.budget_envelope.map(canonical_zero),
         currency: overlay.currency.clone(),
         throughput_window_days: window_days,
         project_age_days,
@@ -543,6 +579,36 @@ mod tests {
                 .unwrap_err()
                 .contains("throughput_window_days")
         );
+    }
+
+    #[test]
+    fn overlay_does_not_conflate_nonzero_json_inputs_with_signed_zero() {
+        let direct = EconomicsOverlay::from_json_str(
+            r#"{"hourly_rate":0,"hours_per_day":0,"budget_envelope":0}"#,
+        )
+        .unwrap();
+        let signed = EconomicsOverlay::from_json_str(
+            r#"{"hourly_rate":-0.0,"hours_per_day":-0,"budget_envelope":-0e22}"#,
+        )
+        .unwrap();
+        assert_eq!(direct, signed);
+        assert_eq!(direct.canonical_hash(), signed.canonical_hash());
+        assert!(signed.hourly_rate.is_sign_positive());
+        assert!(signed.hours_per_day.is_sign_positive());
+        assert!(signed.budget_envelope.unwrap().is_sign_positive());
+        for raw in [
+            r#"{"hourly_rate":1e-500,"hours_per_day":6}"#,
+            r#"{"hourly_rate":1,"hours_per_day":-1e-500}"#,
+            r#"{"hourly_rate":1,"hours_per_day":6,"budget_envelope":1.1e-500}"#,
+        ] {
+            assert!(EconomicsOverlay::from_json_str(raw).is_err(), "{raw}");
+        }
+        let empty = EconomicsOverlay::from_json_str(
+            r#"{"hourly_rate":1.2e1,"hours_per_day":6,"budget_envelope":null}"#,
+        )
+        .unwrap();
+        assert_eq!(empty.hourly_rate, 12.0);
+        assert_eq!(empty.budget_envelope, None);
     }
 
     #[test]
@@ -701,6 +767,20 @@ mod tests {
         let cost = output.projections.cost_to_complete.expect("cost");
         assert!((cost - 6000.0).abs() < 1e-6, "got {cost}");
         assert!(output.guards.estimate_coverage_below_threshold);
+        let overlay = EconomicsOverlay {
+            hourly_rate: 1e308,
+            hours_per_day: 1.0,
+            ..overlay_basic()
+        };
+        let error = compute_economics(EconomicsComputation {
+            issues: &issues,
+            overlay: &overlay,
+            bottlenecks: &[],
+            now,
+            cost_of_delay_limit: 20,
+        })
+        .unwrap_err();
+        assert!(error.contains("cost_to_complete"));
     }
 
     #[test]

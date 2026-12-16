@@ -104,7 +104,8 @@ fn economics_estimates_include_exactly_half_coverage() {
     estimated["estimated_minutes"] = json!(90);
     let mut unestimated = issue("B", "in_progress", &[]);
     unestimated["estimated_minutes"] = json!(0);
-    let output = economics(&[estimated, unestimated, issue("C", "closed", &[])]);
+    let mut issues = [estimated, unestimated, issue("C", "closed", &[])];
+    let output = economics(&issues);
 
     assert_eq!(output["inputs"]["open_issues"], 2);
     assert_eq!(output["inputs"]["estimate_coverage_pct"], 0.5);
@@ -112,6 +113,16 @@ fn economics_estimates_include_exactly_half_coverage() {
     assert_eq!(output["guards"]["zero_throughput"], true);
     // At 50% coverage the second issue gets the known mean of 90 minutes.
     assert_eq!(output["projections"]["cost_to_complete"], 300.0);
+
+    // Reopening the third issue lowers coverage to 1/3 without adding throughput.
+    issues[2]["status"] = json!("open");
+    let below = economics(&issues);
+    assert_eq!(below["inputs"]["open_issues"], 3);
+    assert_eq!(below["inputs"]["estimate_coverage_pct"], 1.0 / 3.0);
+    assert_eq!(below["guards"]["estimate_coverage_below_threshold"], true);
+    assert_eq!(below["guards"]["zero_throughput"], true);
+    let projections = below["projections"].as_object().unwrap();
+    assert!(!projections.contains_key("cost_to_complete"));
 }
 
 #[test]

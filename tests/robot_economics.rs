@@ -1,7 +1,9 @@
 mod support;
 
 use std::fs;
+use std::path::Path;
 
+use assert_cmd::Command;
 use serde_json::{Value, json};
 
 fn issue(id: &str, status: &str, blockers: &[&str]) -> Value {
@@ -15,17 +17,24 @@ fn issue(id: &str, status: &str, blockers: &[&str]) -> Value {
     })
 }
 
-fn economics(issues: &[Value]) -> Value {
-    let dir = tempfile::tempdir().unwrap();
-    let data = dir.path().join("issues.jsonl");
-    let overlay = dir.path().join("economics.json");
+fn economics_command(dir: &Path, issues: &[Value]) -> Command {
+    let data = dir.join("issues.jsonl");
     let rows: Vec<_> = issues.iter().map(Value::to_string).collect();
     fs::write(&data, rows.join("\n")).unwrap();
-    fs::write(&overlay, r#"{"hourly_rate":100,"hours_per_day":6}"#).unwrap();
-    let output = support::bvr()
-        .current_dir(dir.path())
+    let mut command = support::bvr();
+    command
+        .current_dir(dir)
+        .env_remove("BVR_ECONOMICS_OVERLAY")
         .args(["--robot-economics", "--beads-file"])
-        .arg(data)
+        .arg(data);
+    command
+}
+
+fn economics(issues: &[Value]) -> Value {
+    let dir = tempfile::tempdir().unwrap();
+    let overlay = dir.path().join("economics.json");
+    fs::write(&overlay, r#"{"hourly_rate":100,"hours_per_day":6}"#).unwrap();
+    let output = economics_command(dir.path(), issues)
         .arg("--economics-overlay")
         .arg(overlay)
         .assert()
@@ -87,4 +96,80 @@ fn economic_drag_uses_open_status_not_readiness() {
         .map(|entry| entry["id"].as_str().unwrap())
         .collect();
     assert_eq!(ids, ["A", "B", "Z"]);
+}
+
+#[test]
+fn economics_estimates_include_exactly_half_coverage() {
+    let mut estimated = issue("A", "open", &[]);
+    estimated["estimated_minutes"] = json!(90);
+    let mut unestimated = issue("B", "in_progress", &[]);
+    unestimated["estimated_minutes"] = json!(0);
+    let output = economics(&[estimated, unestimated, issue("C", "closed", &[])]);
+
+    assert_eq!(output["inputs"]["open_issues"], 2);
+    assert_eq!(output["inputs"]["estimate_coverage_pct"], 0.5);
+    assert_eq!(output["guards"]["estimate_coverage_below_threshold"], false);
+    assert_eq!(output["guards"]["zero_throughput"], true);
+    // At 50% coverage the second issue gets the known mean of 90 minutes.
+    assert_eq!(output["projections"]["cost_to_complete"], 300.0);
+}
+
+#[test]
+fn economics_omits_cost_when_estimates_and_throughput_are_missing() {
+    let output = economics(&[issue("A", "open", &[])]);
+    assert_eq!(output["guards"]["estimate_coverage_below_threshold"], true);
+    assert_eq!(output["guards"]["zero_throughput"], true);
+    assert_eq!(output["guards"]["no_budget_envelope"], true);
+    let projections = output["projections"].as_object().unwrap();
+    assert_eq!(projections["burn_rate_per_day"], 600.0);
+    assert!(!projections.contains_key("cost_to_complete"));
+    assert!(!projections.contains_key("budget_utilization_pct"));
+}
+
+#[test]
+fn economics_overlay_flag_overrides_the_environment() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = dir.path().join("default.json");
+    let flag = dir.path().join("override.json");
+    fs::write(&env, r#"{"hourly_rate":50,"hours_per_day":8}"#).unwrap();
+    fs::write(&flag, r#"{"hourly_rate":85,"hours_per_day":6}"#).unwrap();
+    let run = |override_path: Option<&Path>| -> Value {
+        let mut command = economics_command(dir.path(), &[issue("A", "open", &[])]);
+        command.env("BVR_ECONOMICS_OVERLAY", &env);
+        if let Some(path) = override_path {
+            command.arg("--economics-overlay").arg(path);
+        }
+        let output = command.assert().success();
+        serde_json::from_slice(&output.get_output().stdout).unwrap()
+    };
+    let default = run(None);
+    let explicit = run(Some(&flag));
+    assert_eq!(default["projections"]["burn_rate_per_day"], 400.0);
+    assert_eq!(explicit["projections"]["burn_rate_per_day"], 510.0);
+    for output in [&default, &explicit] {
+        assert_eq!(output["overlay_hash"].as_str().unwrap().len(), 16);
+        assert_eq!(output["data_hash"].as_str().unwrap().len(), 16);
+    }
+    assert_eq!(default["data_hash"], explicit["data_hash"]);
+    assert_ne!(default["overlay_hash"], explicit["overlay_hash"]);
+}
+
+#[test]
+fn economics_overlay_missing_or_invalid_does_not_emit_projections() {
+    let dir = tempfile::tempdir().unwrap();
+    let issues = [issue("A", "open", &[])];
+    economics_command(dir.path(), &issues)
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr(predicates::str::contains("requires --economics-overlay"));
+
+    let invalid = dir.path().join("negative.json");
+    fs::write(&invalid, r#"{"hourly_rate":-1,"hours_per_day":6}"#).unwrap();
+    economics_command(dir.path(), &issues)
+        .env("BVR_ECONOMICS_OVERLAY", invalid)
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr(predicates::str::contains("hourly_rate must be"));
 }

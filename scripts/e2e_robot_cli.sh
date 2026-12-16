@@ -36,17 +36,20 @@ snapshot_baseline() {
     if [[ "$exit_code" != 0 ]]; then
         # A failed diff has no resolved_revision. Follow bvr's project_dir_for_load_target
         # and resolve_reference_file_path so a valid cwd namesake cannot hide the error.
-        local project baseline="$DIFF_FIXTURE"
-        project="$(dirname -- "$FIXTURE")" || return 1
-        if [[ "${project##*/}" == .beads ]]; then
-            project="$(dirname -- "$project")" || return 1
-        fi
-        if [[ "$baseline" != /* && -f "$project/$baseline" ]]; then
-            baseline="$project/$baseline"
-        fi
-        if [[ -f "$baseline" ]]; then
-            cp -- "$baseline" "$destination" || return 1
-        fi
+        python3 - "$FIXTURE" "$DIFF_FIXTURE" "$destination" <<'PY' || return 1
+from pathlib import Path
+import shutil
+import sys
+
+fixture, reference, destination = map(Path, sys.argv[1:])
+project = fixture.parent
+if project.name == ".beads":
+    project = project.parent
+for candidate in (project / reference, reference):
+    if candidate.is_file():
+        shutil.copyfile(candidate, destination)
+        break
+PY
         return 0
     fi
     # Respect the CLI's fixture-relative file precedence. For a Git reference,

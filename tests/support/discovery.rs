@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 /// Ancestor discovery must not see a checkout surrounding the worker's TMPDIR.
 /// Use a real directory outside that tree or fail before reporting a pass.
-pub(crate) fn isolated_tempdir() -> tempfile::TempDir {
+pub fn isolated_tempdir() -> tempfile::TempDir {
     let candidates = [
         Some(std::env::temp_dir()),
         std::env::var_os("RUNNER_TEMP").map(PathBuf::from),

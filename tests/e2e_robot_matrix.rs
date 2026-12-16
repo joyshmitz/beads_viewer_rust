@@ -421,7 +421,8 @@ fn shell_captures_preserve_each_concurrent_run_in_a_shared_directory() {
     let mut roots = vec![artifacts.clone()];
     for item in fs::read_dir(&artifacts).unwrap() {
         let path = item.unwrap().path();
-        if path.join("robot_diff").is_dir() {
+        // The scratch tree has stdout and stderr but no published metadata.
+        if path.join("robot_diff/meta.json").is_file() {
             roots.push(path);
         }
     }
@@ -429,7 +430,8 @@ fn shell_captures_preserve_each_concurrent_run_in_a_shared_directory() {
     for root in roots {
         let scenarios = fs::read_dir(&root)
             .unwrap()
-            .filter(|item| item.as_ref().unwrap().path().join("meta.json").is_file())
+            .map(|item| item.unwrap().path())
+            .filter(|path| path.join("meta.json").is_file() && path.join("replay.sh").is_file())
             .count();
         assert_eq!(scenarios, 6, "in {}", root.display());
     }

@@ -483,7 +483,11 @@ fn shell_replay_snapshots_a_git_revision_before_the_checkout_moves() {
     // Sharing an output directory must leave the first run reproducible.
     fs::rename(artifacts.join("_tmp"), temp.path().join("scratch")).unwrap();
     fs::copy(FIXTURE, source.join("test data/baseline.jsonl")).unwrap();
-    fs::copy("tests/testdata/all_closed.jsonl", source.join("baseline.jsonl")).unwrap();
+    fs::copy(
+        "tests/testdata/all_closed.jsonl",
+        source.join("baseline.jsonl"),
+    )
+    .unwrap();
     capture("baseline.jsonl");
     assert_eq!(fs::read(bundle.join("stdout.txt")).unwrap(), first_output);
     let second = fs::read_dir(&artifacts)

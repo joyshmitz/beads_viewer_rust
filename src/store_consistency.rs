@@ -2341,6 +2341,7 @@ pub fn format_tui_consistency_status(report: &StoreConsistencyReport) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::loader::discovery_fixture;
 
     fn create_br_sqlite(
         path: &Path,
@@ -2432,6 +2433,9 @@ mod tests {
 
     #[test]
     fn identical_stores_report_verified_match_deterministically() {
+        if discovery_fixture::has_source_override() {
+            return discovery_fixture::run_with_default_sources();
+        }
         let dir = tempfile::tempdir().expect("tempdir");
         let beads = dir.path().join(".beads");
         fs::create_dir_all(&beads).expect("create .beads");
@@ -2471,6 +2475,9 @@ mod tests {
 
     #[test]
     fn equal_count_status_and_dependency_conflicts_are_detected() {
+        if discovery_fixture::has_source_override() {
+            return discovery_fixture::run_with_default_sources();
+        }
         let dir = tempfile::tempdir().expect("tempdir");
         let beads = dir.path().join(".beads");
         fs::create_dir_all(&beads).expect("create .beads");
@@ -2511,6 +2518,9 @@ mod tests {
 
     #[test]
     fn jsonl_mutation_during_check_marks_unstable_not_verified_match() {
+        if discovery_fixture::has_source_override() {
+            return discovery_fixture::run_with_default_sources();
+        }
         let dir = tempfile::tempdir().expect("tempdir");
         let beads = dir.path().join(".beads");
         fs::create_dir_all(&beads).expect("create .beads");
@@ -2546,6 +2556,9 @@ mod tests {
 
     #[test]
     fn sqlite_mutation_during_check_marks_unstable_not_verified_match() {
+        if discovery_fixture::has_source_override() {
+            return discovery_fixture::run_with_default_sources();
+        }
         let dir = tempfile::tempdir().expect("tempdir");
         let beads = dir.path().join(".beads");
         fs::create_dir_all(&beads).expect("create .beads");
@@ -2580,6 +2593,9 @@ mod tests {
 
     #[test]
     fn jsonl_only_workspace_reports_jsonl_only_and_complete() {
+        if discovery_fixture::has_source_override() {
+            return discovery_fixture::run_with_default_sources();
+        }
         let dir = tempfile::tempdir().expect("tempdir");
         let beads = dir.path().join(".beads");
         fs::create_dir_all(&beads).expect("create .beads");

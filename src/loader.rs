@@ -2222,7 +2222,7 @@ fn warn(message: String) {
 
 #[cfg(test)]
 #[path = "../tests/support/discovery.rs"]
-mod discovery_fixture;
+pub(crate) mod discovery_fixture;
 
 #[cfg(test)]
 mod tests {

@@ -1,5 +1,9 @@
 #![allow(clippy::too_many_lines)]
 
+#[path = "support/discovery.rs"]
+pub mod discovery_fixture;
+mod support;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -15,14 +19,8 @@ use bvr::store_consistency::{
 };
 
 fn bvr_cmd(cwd: &Path) -> Command {
-    let bin = std::env::var("CARGO_BIN_EXE_bvr").expect("CARGO_BIN_EXE_bvr env var");
-    let mut cmd = Command::new(bin);
-    cmd.current_dir(cwd)
-        .env_remove("BEADS_DB")
-        .env_remove("BEADS_DIR")
-        .env_remove("BV_DATA_SOURCE")
-        .env_remove("BV_OUTPUT_FORMAT")
-        .env_remove("TOON_DEFAULT_FORMAT");
+    let mut cmd = support::bvr();
+    cmd.current_dir(cwd);
     cmd
 }
 
@@ -118,6 +116,9 @@ fn strip_generated_at(value: &mut Value) {
 #[cfg(unix)]
 #[test]
 fn idle_wal_reader_distinguishes_its_own_shm_touch_from_later_writes() {
+    if discovery_fixture::has_source_override() {
+        return discovery_fixture::run_with_default_sources();
+    }
     let dir = tempfile::tempdir().expect("tempdir");
     let beads = dir.path().join(".beads");
     fs::create_dir(&beads).expect("create .beads");
@@ -514,6 +515,9 @@ fn acceptance_1_identical_missing_and_equal_count_conflicts_across_all_surfaces(
 
 #[test]
 fn acceptance_2_open_writer_concurrent_mutation_and_bounded_limits() {
+    if discovery_fixture::has_source_override() {
+        return discovery_fixture::run_with_default_sources();
+    }
     // 2A: Active writer holding BEGIN EXCLUSIVE on rollback-mode SQLite DB.
     {
         let dir = tempfile::tempdir().expect("tempdir");

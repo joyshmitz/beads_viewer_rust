@@ -113,6 +113,78 @@ fn strip_generated_at(value: &mut Value) {
     }
 }
 
+// br can leave a checkpointed database with a WAL header but no frames.
+// The first Unix reader then reinitializes the existing shared-memory index.
+#[cfg(unix)]
+#[test]
+fn idle_wal_reader_distinguishes_its_own_shm_touch_from_later_writes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let beads = dir.path().join(".beads");
+    fs::create_dir(&beads).expect("create .beads");
+    let db = beads.join("beads.db");
+    let wal = beads.join("beads.db-wal");
+    let shm = beads.join("beads.db-shm");
+    write_jsonl(
+        &beads.join("issues.jsonl"),
+        &[json!({"id":"W-1","title":"Ready","status":"open","priority":1,"issue_type":"task"})],
+    );
+    write_sqlite(&db, &[("W-1", "Initial", "open", 1)], &[], true);
+    let writer = rusqlite::Connection::open(&db).expect("open writer");
+    writer
+        .execute("UPDATE issues SET title = 'Ready'", [])
+        .expect("commit");
+    let wal_bytes = fs::read(&wal).expect("read real WAL");
+    assert!(wal_bytes.len() > 32);
+    drop(writer); // checkpoint the committed row
+    fs::write(&wal, &wal_bytes[..32]).expect("leave header only");
+    let reader =
+        rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .expect("open reader");
+    let title: String = reader
+        .query_row("SELECT title FROM issues", [], |row| row.get(0))
+        .expect("warm the index");
+    assert_eq!(title, "Ready");
+    drop(reader);
+    assert_eq!(fs::metadata(&wal).unwrap().len(), 32);
+    assert_eq!(fs::metadata(&shm).unwrap().len(), 32_768);
+    fs::File::open(&shm)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(10))
+        .expect("force a distinguishable timestamp without a sleep");
+
+    let before = dir_fingerprint(&beads);
+    let ctx = resolve_store_context_for_beads_dir(&beads).expect("resolve");
+    let limits = ConsistencyCheckLimits::default();
+    for _ in 0..2 {
+        let report = check_store_consistency_with_hook(&ctx, limits, || {});
+        assert_eq!(
+            report.status,
+            ConsistencyStatus::VerifiedMatch,
+            "{report:?}"
+        );
+        assert!(report.check_complete);
+        assert_eq!(report.sqlite_issue_count, Some(1));
+        assert_eq!(dir_fingerprint(&beads), before);
+    }
+
+    // Even a timestamp change after the reader acquired its snapshot must
+    // invalidate this check. Do not ignore SHM wholesale or skip WAL checks.
+    for path in [&shm, &wal, &db] {
+        let report = check_store_consistency_with_hook(&ctx, limits, || {
+            fs::File::open(path)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(20))
+                .expect("touch after reads");
+        });
+        assert_eq!(report.status, ConsistencyStatus::Unstable, "{path:?}");
+        assert!(!report.check_complete);
+        assert_eq!(
+            report.incomplete_reason.as_deref(),
+            Some("sqlite_changed_during_check")
+        );
+    }
+}
+
 // ============================================================================
 // Acceptance test 1:
 // Identical stores, missing issue on either side, and equal-count status or

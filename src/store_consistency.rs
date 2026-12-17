@@ -698,6 +698,41 @@ impl SqliteSurfaceStamp {
     fn has_hot_journal(&self) -> bool {
         self.journal.as_ref().is_some_and(|j| j.len > 0)
     }
+
+    // On Unix, opening the first read transaction can rebuild the existing
+    // WAL index and touch its timestamps even if every byte stays identical.
+    // Only take a bounded witness for the single-page index of a header-only WAL.
+    #[cfg(unix)]
+    fn idle_shm_index(&self, db_path: &Path) -> Option<Vec<u8>> {
+        const INDEX_BYTES: usize = 32_768;
+        if self.db_header?[18..20] != [2, 2]
+            || self.wal.as_ref()?.len != 32
+            || !matches!(self.wal_header?[..4], [0x37, 0x7f, 0x06, 0x82 | 0x83])
+            || self.shm.as_ref()?.len != INDEX_BYTES as u64
+        {
+            return None;
+        }
+        let mut file = File::open(sqlite_shm_path(db_path)).ok()?;
+        let mut bytes = vec![0; INDEX_BYTES];
+        file.read_exact(&mut bytes).ok()?;
+        Some(bytes)
+    }
+
+    #[cfg(unix)]
+    fn after_reader_open(mut self, db_path: &Path, index: Option<&[u8]>) -> Self {
+        // Keep the original DB, WAL and journal stamps. A new inode, a changed
+        // index, failed sampling or any later touch must still fail closed.
+        if let (Some(bytes), Some(before)) = (index, self.shm.as_ref())
+            && let Ok(Some(now)) = FileStamp::capture(&sqlite_shm_path(db_path))
+            && before != &now
+            && before.inode == now.inode
+            && before.len == now.len
+            && self.idle_shm_index(db_path).as_deref() == Some(bytes)
+        {
+            self.shm = Some(now);
+        }
+        self
+    }
 }
 
 fn read_fixed_prefix<const N: usize>(path: &Path) -> std::io::Result<Option<[u8; N]>> {
@@ -1173,6 +1208,8 @@ fn read_sqlite_summaries_bounded(
         });
     }
 
+    #[cfg(unix)]
+    let idle_index = stamp_before.idle_shm_index(db_path);
     let mut conn = open_sqlite_strictly_readonly(db_path, &stamp_before)?;
     let remaining = limits.max_duration.saturating_sub(started.elapsed());
     if remaining.is_zero() {
@@ -1253,6 +1290,11 @@ fn read_sqlite_summaries_bounded(
             }
         }
     }
+
+    // The schema queries have acquired SQLite's read snapshot. Continue
+    // monitoring SHM through the data reads and the final stability recheck.
+    #[cfg(unix)]
+    let stamp_before = stamp_before.after_reader_open(db_path, idle_index.as_deref());
 
     if !source_tables.contains("issues") {
         return Err(BoundedReadError::Incomplete {
@@ -2345,6 +2387,47 @@ mod tests {
             )
             .expect("insert dep");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn idle_reader_exception_rejects_changed_or_replaced_indexes_and_framed_wals() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = dir.path().join("beads.db");
+        let wal = sqlite_wal_path(&db);
+        let shm = sqlite_shm_path(&db);
+        create_br_sqlite(&db, &[("A", "Alpha", "open", 1)], &[]);
+        let writer = rusqlite::Connection::open(&db).expect("open writer");
+        writer.pragma_update(None, "journal_mode", "WAL").unwrap();
+        writer.execute("UPDATE issues SET priority = 2", []).unwrap();
+        let active = SqliteSurfaceStamp::capture(&db).unwrap();
+        assert!(active.wal.as_ref().unwrap().len > 32);
+        assert!(active.idle_shm_index(&db).is_none());
+        drop(writer);
+
+        fs::write(&wal, active.wal_header.unwrap()).unwrap();
+        fs::write(&shm, vec![0_u8; 32_768]).unwrap();
+        let before = SqliteSurfaceStamp::capture(&db).unwrap();
+        let original = before.idle_shm_index(&db).expect("idle index");
+        let mut changed = original.clone();
+        *changed.last_mut().unwrap() = 1;
+        fs::write(&shm, changed).unwrap();
+        File::open(&shm)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(10))
+            .unwrap();
+        assert_ne!(before.shm, FileStamp::capture(&shm).unwrap());
+        assert_eq!(
+            before.clone().after_reader_open(&db, Some(&original)),
+            before
+        );
+
+        fs::rename(&shm, dir.path().join("previous-index")).unwrap();
+        fs::write(&shm, &original).unwrap();
+        assert_eq!(
+            before.clone().after_reader_open(&db, Some(&original)),
+            before
+        );
     }
 
     #[test]

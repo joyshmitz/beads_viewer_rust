@@ -151,7 +151,7 @@ fn fork_reports_keep_their_payload_and_source_context_in_pretty_json_and_toon() 
         assert_eq!(selected["kind"], "jsonl");
         assert_eq!(selected["issue_count"], 1);
         let hash = report["data_hash"].as_str().expect("report hash");
-        assert!(!hash.is_empty());
+        assert_ne!(hash, "");
         assert_eq!(selected["data_hash"], hash);
         assert_eq!(report["store_consistency"]["status"], "jsonl_only");
         assert_eq!(report["store_consistency"]["check_complete"], true);
@@ -171,11 +171,60 @@ fn fork_reports_keep_their_payload_and_source_context_in_pretty_json_and_toon() 
     }
 }
 
+// Neither a pending WAL transaction nor an exclusive database lock may
+// be mistaken for an idle checkpoint. POSIX locks are process-wide.
+#[cfg(unix)]
+fn assert_writer_busy(cwd: &Path) {
+    let output = bvr_cmd(cwd)
+        .args(["--robot-consistency", "--consistency-timeout-ms", "200"])
+        .assert()
+        .code(2)
+        .get_output()
+        .stdout
+        .clone();
+    let report: Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(report["status"], "unavailable");
+    assert_eq!(report["incomplete_reason"], "sqlite_locked_or_busy");
+    assert_eq!(report["check_complete"], false);
+}
+
+#[cfg(unix)]
+#[test]
+fn empty_wal_does_not_hide_a_pending_nonexclusive_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let beads = dir.path().join(".beads");
+    fs::create_dir(&beads).unwrap();
+    let db = beads.join("beads.db");
+    write_jsonl(
+        &beads.join("issues.jsonl"),
+        &[json!({"id":"W-1","title":"Ready","status":"open","priority":1,"issue_type":"task"})],
+    );
+    write_sqlite(&db, &[("W-1", "Ready", "open", 1)], &[], true);
+    let writer = rusqlite::Connection::open(&db).unwrap();
+    writer
+        .execute_batch("BEGIN IMMEDIATE; UPDATE issues SET priority = 2;")
+        .unwrap();
+    assert_eq!(fs::metadata(beads.join("beads.db-wal")).unwrap().len(), 0);
+    assert!(beads.join("beads.db-shm").is_file());
+    assert_writer_busy(dir.path());
+    writer.execute_batch("ROLLBACK").unwrap();
+    let output = bvr_cmd(dir.path())
+        .arg("--robot-consistency")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let report: Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(report["status"], "verified_match");
+    assert_eq!(report["check_complete"], true);
+}
+
 // br can leave a checkpointed database with a WAL header but no frames.
 // The first Unix reader then reinitializes the existing shared-memory index.
 #[cfg(unix)]
 #[test]
-fn idle_wal_reader_distinguishes_its_own_shm_touch_from_later_writes() {
+fn idle_wal_reader_preserves_cold_and_warm_indexes_and_detects_writes() {
     if discovery_fixture::has_source_override() {
         return discovery_fixture::run_with_default_sources();
     }
@@ -196,8 +245,22 @@ fn idle_wal_reader_distinguishes_its_own_shm_touch_from_later_writes() {
         .expect("commit");
     let wal_bytes = fs::read(&wal).expect("read real WAL");
     assert!(wal_bytes.len() > 32);
-    drop(writer); // checkpoint the committed row
+    writer
+        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+        .expect("checkpoint the committed row");
+    let cold_index = fs::read(&shm).expect("read checkpointed index");
+    drop(writer);
     fs::write(&wal, &wal_bytes[..32]).expect("leave header only");
+    fs::write(&shm, &cold_index).expect("restore the checkpointed index");
+    let ctx = resolve_store_context_for_beads_dir(&beads).expect("resolve");
+    let limits = ConsistencyCheckLimits::default();
+    let cold = dir_fingerprint(&beads);
+    let first = check_store_consistency_with_hook(&ctx, limits, || {});
+    assert_eq!(first.status, ConsistencyStatus::VerifiedMatch, "{first:?}");
+    assert!(first.check_complete);
+    assert_eq!(dir_fingerprint(&beads), cold);
+
+    // Let SQLite initialize the index as a separate reader would.
     let reader =
         rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .expect("open reader");
@@ -213,9 +276,8 @@ fn idle_wal_reader_distinguishes_its_own_shm_touch_from_later_writes() {
         .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(10))
         .expect("force a distinguishable timestamp without a sleep");
 
+    let modified = fs::metadata(&shm).unwrap().modified().unwrap();
     let before = dir_fingerprint(&beads);
-    let ctx = resolve_store_context_for_beads_dir(&beads).expect("resolve");
-    let limits = ConsistencyCheckLimits::default();
     for _ in 0..2 {
         let report = check_store_consistency_with_hook(&ctx, limits, || {});
         assert_eq!(
@@ -225,6 +287,7 @@ fn idle_wal_reader_distinguishes_its_own_shm_touch_from_later_writes() {
         );
         assert!(report.check_complete);
         assert_eq!(report.sqlite_issue_count, Some(1));
+        assert_eq!(fs::metadata(&shm).unwrap().modified().unwrap(), modified);
         assert_eq!(dir_fingerprint(&beads), before);
     }
 
@@ -244,6 +307,18 @@ fn idle_wal_reader_distinguishes_its_own_shm_touch_from_later_writes() {
             Some("sqlite_changed_during_check")
         );
     }
+
+    // A header-only WAL can also coexist with an exclusive writer.
+    let writer = rusqlite::Connection::open(&db).unwrap();
+    writer
+        .execute_batch("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE;")
+        .unwrap();
+    writer
+        .execute("UPDATE issues SET priority = 2", [])
+        .unwrap();
+    assert_eq!(fs::metadata(&wal).unwrap().len(), 32);
+    assert_writer_busy(dir.path());
+    drop(writer);
 }
 
 // ============================================================================

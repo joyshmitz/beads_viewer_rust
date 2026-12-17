@@ -699,39 +699,25 @@ impl SqliteSurfaceStamp {
         self.journal.as_ref().is_some_and(|j| j.len > 0)
     }
 
-    // On Unix, opening the first read transaction can rebuild the existing
-    // WAL index and touch its timestamps even if every byte stays identical.
-    // Only take a bounded witness for the single-page index of a header-only WAL.
+    // Even a read-only SQLite connection may rebuild the shared index after
+    // a checkpoint. Only a WAL with no frames permits reading the DB alone.
     #[cfg(unix)]
-    fn idle_shm_index(&self, db_path: &Path) -> Option<Vec<u8>> {
-        const INDEX_BYTES: usize = 32_768;
-        if self.db_header?[18..20] != [2, 2]
-            || self.wal.as_ref()?.len != 32
-            || !matches!(self.wal_header?[..4], [0x37, 0x7f, 0x06, 0x82 | 0x83])
-            || self.shm.as_ref()?.len != INDEX_BYTES as u64
+    fn idle_wal_snapshot_size(&self) -> Option<usize> {
+        const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
+        let size = usize::try_from(self.db.as_ref()?.len).ok()?;
+        let header = self.db_header?;
+        if !(512..=MAX_SNAPSHOT_BYTES).contains(&size)
+            || &header[..16] != b"SQLite format 3\0"
+            || header[18..20] != [2, 2]
+            || self.has_hot_journal()
         {
             return None;
         }
-        let mut file = File::open(sqlite_shm_path(db_path)).ok()?;
-        let mut bytes = vec![0; INDEX_BYTES];
-        file.read_exact(&mut bytes).ok()?;
-        Some(bytes)
-    }
-
-    #[cfg(unix)]
-    fn after_reader_open(mut self, db_path: &Path, index: Option<&[u8]>) -> Self {
-        // Keep the original DB, WAL and journal stamps. A new inode, a changed
-        // index, failed sampling or any later touch must still fail closed.
-        if let (Some(bytes), Some(before)) = (index, self.shm.as_ref())
-            && let Ok(Some(now)) = FileStamp::capture(&sqlite_shm_path(db_path))
-            && before != &now
-            && before.inode == now.inode
-            && before.len == now.len
-            && self.idle_shm_index(db_path).as_deref() == Some(bytes)
-        {
-            self.shm = Some(now);
+        match self.wal.as_ref()?.len {
+            0 => Some(size),
+            32 if matches!(self.wal_header?[..4], [0x37, 0x7f, 0x06, 0x82 | 0x83]) => Some(size),
+            _ => None,
         }
-        self
     }
 }
 
@@ -1104,11 +1090,91 @@ fn parse_sqlite_timestamp(raw: &str) -> String {
     String::new()
 }
 
+// SQLite on Unix uses POSIX record locks. A plain read or flock(2) would
+// bypass an exclusive DB lock or an active WAL writer's shared-memory lock.
+#[cfg(unix)]
+fn open_shared_snapshot_file(path: &Path) -> std::result::Result<File, BoundedReadError> {
+    use rustix::fs::{FlockOperation, Mode, OFlags, fcntl_lock};
+    use rustix::io::Errno;
+
+    let file = rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::empty(),
+    )
+    .map(File::from)
+    .map_err(|err| BoundedReadError::Incomplete {
+        status: ConsistencyStatus::Unavailable,
+        reason: "sqlite_open_failed",
+        detail: format!("could not open {}: {err}", path.display()),
+    })?;
+    fcntl_lock(&file, FlockOperation::NonBlockingLockShared).map_err(|err| {
+        BoundedReadError::Incomplete {
+            status: ConsistencyStatus::Unavailable,
+            reason: if matches!(err, Errno::ACCESS | Errno::AGAIN) {
+                "sqlite_locked_or_busy"
+            } else {
+                "sqlite_open_failed"
+            },
+            detail: format!("cannot acquire shared lock on {}: {err}", path.display()),
+        }
+    })?;
+    Ok(file)
+}
+
+// Keep the original stamps for the entire check, including the copy.
+#[cfg(unix)]
+fn open_idle_wal_snapshot(
+    db_path: &Path,
+    stamp: &SqliteSurfaceStamp,
+    size: usize,
+) -> std::result::Result<rusqlite::Connection, BoundedReadError> {
+    let mut tail = open_shared_snapshot_file(db_path)?;
+    let _shm_lock = stamp
+        .shm
+        .as_ref()
+        .map(|_| open_shared_snapshot_file(&sqlite_shm_path(db_path)))
+        .transpose()?;
+    let mut header = [0; 32];
+    tail.read_exact(&mut header)
+        .map_err(|err| BoundedReadError::Incomplete {
+            status: ConsistencyStatus::Unavailable,
+            reason: "sqlite_open_failed",
+            detail: format!("could not read {}: {err}", db_path.display()),
+        })?;
+    if Some(header) != stamp.db_header {
+        return Err(BoundedReadError::Incomplete {
+            status: ConsistencyStatus::Unstable,
+            reason: "sqlite_changed_during_check",
+            detail: format!("SQLite header changed while reading {}", db_path.display()),
+        });
+    }
+
+    // sqlite3_deserialize requires rollback format in the private image.
+    // https://www.sqlite.org/c3ref/deserialize.html
+    header[18..20].fill(1);
+    rusqlite::Connection::open_in_memory()
+        .and_then(|mut conn| {
+            conn.deserialize_read_exact("main", header.as_slice().chain(tail), size, true)?;
+            Ok(conn)
+        })
+        .map_err(|err| BoundedReadError::Incomplete {
+            status: ConsistencyStatus::Unavailable,
+            reason: "sqlite_open_failed",
+            detail: format!("could not snapshot {}: {err}", db_path.display()),
+        })
+}
+
 fn open_sqlite_strictly_readonly(
     db_path: &Path,
     stamp_before: &SqliteSurfaceStamp,
 ) -> std::result::Result<rusqlite::Connection, BoundedReadError> {
     use rusqlite::{Connection, OpenFlags};
+
+    #[cfg(unix)]
+    if let Some(size) = stamp_before.idle_wal_snapshot_size() {
+        return open_idle_wal_snapshot(db_path, stamp_before, size);
+    }
 
     let wal_header_mode = sqlite_header_indicates_wal(db_path);
     let has_wal_or_shm = stamp_before.wal.is_some() || stamp_before.shm.is_some();
@@ -1208,8 +1274,6 @@ fn read_sqlite_summaries_bounded(
         });
     }
 
-    #[cfg(unix)]
-    let idle_index = stamp_before.idle_shm_index(db_path);
     let mut conn = open_sqlite_strictly_readonly(db_path, &stamp_before)?;
     let remaining = limits.max_duration.saturating_sub(started.elapsed());
     if remaining.is_zero() {
@@ -1290,11 +1354,6 @@ fn read_sqlite_summaries_bounded(
             }
         }
     }
-
-    // The schema queries have acquired SQLite's read snapshot. Continue
-    // monitoring SHM through the data reads and the final stability recheck.
-    #[cfg(unix)]
-    let stamp_before = stamp_before.after_reader_open(db_path, idle_index.as_deref());
 
     if !source_tables.contains("issues") {
         return Err(BoundedReadError::Incomplete {
@@ -2392,7 +2451,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn idle_reader_exception_rejects_changed_or_replaced_indexes_and_framed_wals() {
+    fn idle_snapshot_is_read_only_bounded_and_never_ignores_wal_frames() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = dir.path().join("beads.db");
         let wal = sqlite_wal_path(&db);
@@ -2405,32 +2464,48 @@ mod tests {
             .unwrap();
         let active = SqliteSurfaceStamp::capture(&db).unwrap();
         assert!(active.wal.as_ref().unwrap().len > 32);
-        assert!(active.idle_shm_index(&db).is_none());
+        assert!(active.idle_wal_snapshot_size().is_none());
+        let reader = open_sqlite_strictly_readonly(&db, &active).unwrap();
+        let priority: i32 = reader
+            .query_row("SELECT priority FROM issues", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(priority, 2, "committed WAL row must be visible");
+        drop(reader);
         drop(writer);
 
         fs::write(&wal, active.wal_header.unwrap()).unwrap();
-        fs::write(&shm, vec![0_u8; 32_768]).unwrap();
+        assert!(!shm.exists());
         let before = SqliteSurfaceStamp::capture(&db).unwrap();
-        let original = before.idle_shm_index(&db).expect("idle index");
-        let mut changed = original.clone();
-        *changed.last_mut().unwrap() = 1;
-        fs::write(&shm, changed).unwrap();
-        File::open(&shm)
-            .unwrap()
-            .set_modified(UNIX_EPOCH + Duration::from_secs(10))
+        assert!(before.idle_wal_snapshot_size().is_some());
+        let reader = open_sqlite_strictly_readonly(&db, &before).unwrap();
+        let priority: i32 = reader
+            .query_row("SELECT priority FROM issues", [], |row| row.get(0))
             .unwrap();
-        assert_ne!(before.shm, FileStamp::capture(&shm).unwrap());
-        assert_eq!(
-            before.clone().after_reader_open(&db, Some(&original)),
-            before
-        );
+        assert_eq!(priority, 2);
+        let err = reader
+            .execute("UPDATE issues SET priority = 3", [])
+            .unwrap_err();
+        assert_eq!(err.sqlite_error_code(), Some(rusqlite::ErrorCode::ReadOnly));
+        drop(reader);
+        assert_eq!(SqliteSurfaceStamp::capture(&db).unwrap(), before);
 
-        fs::rename(&shm, dir.path().join("previous-index")).unwrap();
-        fs::write(&shm, &original).unwrap();
-        assert_eq!(
-            before.clone().after_reader_open(&db, Some(&original)),
-            before
-        );
+        let mut changed = before.clone();
+        changed.wal_header.as_mut().unwrap()[0] = 0;
+        assert!(changed.idle_wal_snapshot_size().is_none());
+        changed.wal.as_mut().unwrap().len = 0;
+        assert!(changed.idle_wal_snapshot_size().is_some());
+        changed.db.as_mut().unwrap().len = 16 * 1024 * 1024 + 1;
+        assert!(changed.idle_wal_snapshot_size().is_none());
+        let mut stale = before;
+        stale.db_header.as_mut().unwrap()[24] ^= 1;
+        assert!(matches!(
+            open_sqlite_strictly_readonly(&db, &stale),
+            Err(BoundedReadError::Incomplete {
+                status: ConsistencyStatus::Unstable,
+                reason: "sqlite_changed_during_check",
+                ..
+            })
+        ));
     }
 
     #[test]

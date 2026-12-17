@@ -111,6 +111,66 @@ fn strip_generated_at(value: &mut Value) {
     }
 }
 
+#[test]
+fn fork_reports_keep_their_payload_and_source_context_in_pretty_json_and_toon() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let beads = dir.path().join(".beads");
+    fs::create_dir(&beads).unwrap();
+    let jsonl = beads.join("issues.jsonl");
+    write_jsonl(
+        &jsonl,
+        &[json!({"id":"T-1","title":"Task","status":"open","priority":1,"issue_type":"task"})],
+    );
+    let overlay = dir.path().join("synthetic.json");
+    fs::write(&overlay, r#"{"hourly_rate":1,"hours_per_day":1}"#).unwrap();
+
+    for (flag, field) in [
+        ("--robot-orient", "summary"),
+        ("--robot-delivery", "flow_distribution"),
+        ("--robot-economics", "projections"),
+    ] {
+        let render = |format: &str| {
+            let mut cmd = bvr_cmd(dir.path());
+            cmd.args([flag, "--check-consistency", "--format", format])
+                .arg("--beads-file")
+                .arg(&jsonl)
+                .env("BV_PRETTY_JSON", "1")
+                .env("TOON_KEY_FOLDING", "off")
+                .env("TOON_INDENT", "2");
+            if flag == "--robot-economics" {
+                cmd.arg("--economics-overlay").arg(&overlay);
+            }
+            String::from_utf8(cmd.assert().success().get_output().stdout.clone()).unwrap()
+        };
+        let pretty = render("json");
+        assert!(pretty.starts_with("{\n  \""), "{flag} lost pretty JSON");
+        let report: Value = serde_json::from_str(&pretty).unwrap();
+        assert!(!report[field].is_null(), "{flag} lost {field}");
+        assert_eq!(report["output_format"], "json");
+        let selected = &report["source_provenance"]["selected"];
+        assert_eq!(selected["kind"], "jsonl");
+        assert_eq!(selected["issue_count"], 1);
+        let hash = report["data_hash"].as_str().expect("report hash");
+        assert!(!hash.is_empty());
+        assert_eq!(selected["data_hash"], hash);
+        assert_eq!(report["store_consistency"]["status"], "jsonl_only");
+        assert_eq!(report["store_consistency"]["check_complete"], true);
+
+        let toon = render("toon");
+        assert!(toon.lines().any(|line| line.starts_with(field)), "{flag}");
+        for expected in [
+            "output_format: toon",
+            "source_provenance:",
+            "store_consistency:",
+            "  status: jsonl_only",
+            "  check_complete: true",
+            &format!("    data_hash: {hash}"),
+        ] {
+            assert!(toon.lines().any(|line| line == expected), "{flag}: {toon}");
+        }
+    }
+}
+
 // br can leave a checkpointed database with a WAL header but no frames.
 // The first Unix reader then reinitializes the existing shared-memory index.
 #[cfg(unix)]

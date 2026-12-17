@@ -75,6 +75,43 @@ Portfolio rollup across several repos:
 examples/contract-consumers/portfolio/rollup.sh /path/to/proj-a /path/to/proj-b /path/to/proj-c
 ```
 
+## Checking the source before sharing a report
+
+Run the check on the original export beside its database. The temporary
+copy inside `triad.sh` has no peer database. This example requires a
+verified pair and writes only the overview and delivery reports into a
+fresh directory, even if `.bv/economics.json` contains sample rates.
+
+```bash
+(
+  set -euo pipefail
+  BVR_BIN="${BVR_BIN:-$(command -v bvr)}"
+  export BVR_BIN
+  source_file=.beads/issues.jsonl
+  "$BVR_BIN" --robot-consistency --beads-file "$source_file" --format json |
+    jq -e '.check_complete and .status == "verified_match"'
+  mkdir -p .bv/runs
+  reports=$(mktemp -d .bv/runs/verified.XXXXXXXX)
+  examples/contract-consumers/triad.sh "$source_file" "$reports/no-overlay.json" "$reports"
+  printf 'Reports saved in %s\n' "$reports"
+)
+```
+
+`jsonl_only` means there was no database to compare. For imported or
+hand-edited snapshots, compare the nonblank input IDs with
+`--robot-graph --format json` at `.adjacency.nodes[].id` and reject
+duplicates or missing IDs before trusting any readiness recommendation.
+Use `--robot-orient --check-consistency` or `--robot-delivery --check-consistency`
+to include the source and comparison in the report itself. For
+`--robot-economics`, pass `--economics-overlay` with confirmed inputs.
+
+On Unix, the fork can check a database up to 16 MiB with an empty or
+header-only WAL using a read-only copy in memory. It checks for locks
+held by other processes before copying and rechecks the original files
+after comparison. Larger databases and WALs with frames use the regular
+SQLite reader. Treat `unavailable`, `unstable` and `incomplete` as
+inconclusive.
+
 ## Reading the reports
 
 `triad.sh [issues.jsonl] [overlay.json] [output-directory]` defaults to

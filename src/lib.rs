@@ -26,6 +26,7 @@ pub mod model;
 pub mod pages_wizard;
 pub mod report_template;
 pub mod robot;
+pub mod store_consistency;
 pub mod tui;
 pub mod tutorial;
 pub mod viewer_assets;

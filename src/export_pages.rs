@@ -937,10 +937,15 @@ fn generate_deploy_readme(title: &str, meta: &PagesMeta) -> String {
         .as_deref()
         .map(|subtitle| format!("- **Subtitle**: {subtitle}\n"))
         .unwrap_or_default();
-    let provenance_block = meta.source_provenance.as_ref().map_or_else(
-        String::new,
-        |prov| format!("\n{}", format_provenance_markdown(prov, meta.store_consistency.as_ref())),
-    );
+    let provenance_block = meta
+        .source_provenance
+        .as_ref()
+        .map_or_else(String::new, |prov| {
+            format!(
+                "\n{}",
+                format_provenance_markdown(prov, meta.store_consistency.as_ref())
+            )
+        });
     format!(
         "# {title}\n\
          \n\

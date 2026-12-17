@@ -192,12 +192,8 @@ pub fn emit_with_stats_and_context<T: Serialize>(
     source_provenance: Option<&SourceProvenance>,
     store_consistency: Option<&StoreConsistencyReport>,
 ) -> Result<()> {
-    let rendered = render_payload_with_context(
-        format,
-        payload,
-        source_provenance,
-        store_consistency,
-    )?;
+    let rendered =
+        render_payload_with_context(format, payload, source_provenance, store_consistency)?;
     print_output(&rendered.output);
     if show_stats {
         print_format_stats(&rendered.json_for_stats, rendered.toon_for_stats.as_deref());

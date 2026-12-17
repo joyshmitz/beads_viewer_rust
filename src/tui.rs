@@ -21236,7 +21236,14 @@ pub fn run_tui_with_background(
     initial_view: Option<ViewMode>,
     initial_filter: Option<ListFilter>,
 ) -> Result<()> {
-    run_tui_with_options(issues, background_config, initial_view, initial_filter, None, None)
+    run_tui_with_options(
+        issues,
+        background_config,
+        initial_view,
+        initial_filter,
+        None,
+        None,
+    )
 }
 
 pub fn run_tui_with_options(

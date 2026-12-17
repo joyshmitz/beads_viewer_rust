@@ -907,9 +907,8 @@ fn main() -> ExitCode {
 
     if cli.robot_consistency {
         let report = store_consistency.unwrap_or_else(|| {
-            let fallback_ctx = store_context.unwrap_or_else(|| {
-                resolve_store_context_for_as_of("unknown", "unknown")
-            });
+            let fallback_ctx = store_context
+                .unwrap_or_else(|| resolve_store_context_for_as_of("unknown", "unknown"));
             check_store_consistency(
                 &fallback_ctx,
                 ConsistencyCheckLimits::with_overrides(
@@ -2796,8 +2795,7 @@ fn main() -> ExitCode {
                     cli.no_hooks,
                     Some(hook_project_dir.as_path()),
                     |resolved_export_path| {
-                        let refreshed_ctx =
-                            resolve_store_context_for_cli(&cli, &refreshed_issues);
+                        let refreshed_ctx = resolve_store_context_for_cli(&cli, &refreshed_issues);
                         let refreshed_provenance =
                             refreshed_ctx.as_ref().map(|ctx| &ctx.provenance);
                         let refreshed_consistency =
@@ -7855,8 +7853,12 @@ fn print_robot_help() {
     println!("  --robot-impact-network <bead> Build causal impact network");
     println!("  --robot-causality <bead>  Build causality chain for a bead");
     println!("  --robot-drift             Compare current state to saved baseline");
-    println!("  --robot-consistency       Read-only JSONL-vs-SQLite provenance and consistency check");
-    println!("  --check-consistency       Attach bounded store consistency diagnostics to robot/TUI/export outputs");
+    println!(
+        "  --robot-consistency       Read-only JSONL-vs-SQLite provenance and consistency check"
+    );
+    println!(
+        "  --check-consistency       Attach bounded store consistency diagnostics to robot/TUI/export outputs"
+    );
     println!("  --robot-search            Search beads (--search <query>)");
     println!("  --robot-recipes           List available recipe filters");
     println!("  --profile-startup         Output detailed startup timing profile");

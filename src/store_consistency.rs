@@ -2400,7 +2400,9 @@ mod tests {
         create_br_sqlite(&db, &[("A", "Alpha", "open", 1)], &[]);
         let writer = rusqlite::Connection::open(&db).expect("open writer");
         writer.pragma_update(None, "journal_mode", "WAL").unwrap();
-        writer.execute("UPDATE issues SET priority = 2", []).unwrap();
+        writer
+            .execute("UPDATE issues SET priority = 2", [])
+            .unwrap();
         let active = SqliteSurfaceStamp::capture(&db).unwrap();
         assert!(active.wal.as_ref().unwrap().len > 32);
         assert!(active.idle_shm_index(&db).is_none());

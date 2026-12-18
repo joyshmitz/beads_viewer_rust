@@ -250,6 +250,103 @@ fn rejected_jsonl_blocker_never_releases_the_dependent() {
     assert_eq!(dir_fingerprint(root), before);
 }
 
+#[test]
+fn jsonl_blank_lines_and_valid_updates_do_not_withhold_ready_work() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let [open, child] = blocker_pair("2026-03-12T13:01:00Z");
+    let mut closed = open.clone();
+    closed["status"] = json!("closed");
+    fs::write(
+        root.join("updates.jsonl"),
+        format!("\u{feff}\r\n{open}\r\n  \t\n{child}\n{closed}"),
+    )
+    .unwrap();
+    let plan = robot_json(root, &["--robot-plan", "--beads-file", "updates.jsonl"], 0);
+    assert_eq!(plan["plan"]["total_actionable"], 1);
+    assert_eq!(plan["plan"]["tracks"][0]["items"][0]["id"], "X");
+    let selected = &plan["source_provenance"]["selected"];
+    assert_eq!(selected["issue_count"], 2);
+    let load = &selected["jsonl_load"];
+    assert_eq!(load["records"], 3);
+    assert_eq!(load["blank_lines"], 2);
+    assert_eq!(load["duplicate_records"], 1);
+    assert_eq!(load["rejected_records"], 0);
+    assert_eq!(load["readiness_withheld"], false);
+}
+
+#[test]
+fn jsonl_empty_and_all_rejected_inputs_cannot_recommend_work() {
+    let temp = tempfile::tempdir().unwrap();
+    for (name, body, rejected, blanks) in [
+        ("empty", "", 0, 0),
+        ("blank", "\n \t\n", 0, 2),
+        ("invalid", "not JSON\n\n{}\n", 2, 1),
+    ] {
+        fs::write(temp.path().join(name), body).unwrap();
+        let next = robot_json(temp.path(), &["--robot-next", "--beads-file", name], 0);
+        assert!(next.get("id").is_none());
+        assert!(next.get("claim_command").is_none());
+        let selected = &next["source_provenance"]["selected"];
+        assert_eq!(selected["issue_count"], 0);
+        let load = &selected["jsonl_load"];
+        assert_eq!(load["rejected_records"], rejected);
+        assert_eq!(load["blank_lines"], blanks);
+        assert_eq!(load["readiness_withheld"], rejected > 0);
+    }
+}
+
+#[test]
+fn jsonl_partial_load_keeps_evidence_but_no_claim_paths() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let beads = root.join(".beads");
+    fs::create_dir(&beads).unwrap();
+    let [invalid, child] = blocker_pair("2026-03-12T11:41:23Z");
+    let grandchild = json!({
+        "id":"Y", "title":"Grandchild", "status":"open", "issue_type":"task",
+        "dependencies":[{"issue_id":"Y","depends_on_id":"X","type":"blocks"}]
+    });
+    write_jsonl(&beads.join("issues.jsonl"), &[invalid, child, grandchild]);
+    let graph = robot_json(root, &["--robot-graph"], 0);
+    assert_eq!(graph["nodes"], 2);
+    let hash = graph["data_hash"].as_str().unwrap();
+    for flag in [
+        "--robot-next",
+        "--robot-orient",
+        "--robot-triage",
+        "--robot-triage-by-track",
+        "--robot-triage-by-label",
+        "--robot-plan",
+        "--robot-priority",
+        "--robot-capacity",
+    ] {
+        let report = robot_json(root, &[flag, "--check-consistency"], 0);
+        assert_eq!(report["data_hash"], hash, "{flag}");
+        let body = report.to_string();
+        assert!(!body.contains("br update"), "{flag} still offers a claim");
+        assert_eq!(report["store_consistency"]["check_complete"], false, "{flag}");
+        match flag {
+            "--robot-next" => assert!(report.get("id").is_none()),
+            "--robot-orient" => {
+                assert!(report.get("top_pick").is_none());
+                assert_eq!(report["summary"]["actionable_issues"], 0);
+                assert_eq!(report["summary"]["open_issues"], 2);
+            }
+            "--robot-plan" => assert_eq!(report["plan"]["tracks"], json!([])),
+            "--robot-priority" => assert_eq!(report["recommendations"], json!([])),
+            "--robot-capacity" => assert_eq!(report["actionable_count"], 0),
+            _ => {
+                let triage = &report["triage"];
+                assert_eq!(triage["quick_ref"]["top_picks"], json!([]));
+                assert_eq!(triage["recommendations"], json!([]));
+                assert_eq!(triage["quick_ref"]["actionable_count"], 0);
+                assert_eq!(triage["quick_ref"]["total_open"], 2);
+            }
+        }
+    }
+}
+
 // Neither a pending WAL transaction nor an exclusive database lock may
 // be mistaken for an idle checkpoint. POSIX locks are process-wide.
 #[cfg(unix)]

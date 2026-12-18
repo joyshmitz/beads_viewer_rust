@@ -86,7 +86,8 @@ pub fn get_blocker_chain(graph: &IssueGraph, target_id: &str) -> BlockerChainRes
 
         let this_open_blockers = graph.open_blockers(&id);
         let is_root = this_open_blockers.is_empty();
-        let actionable = is_root && entry_issue.is_some_and(Issue::is_open_like);
+        let actionable =
+            !graph.readiness_withheld() && is_root && entry_issue.is_some_and(Issue::is_open_like);
 
         let dependents = graph.dependents(&id);
         let blocks_count = dependents

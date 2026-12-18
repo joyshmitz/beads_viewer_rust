@@ -22,7 +22,7 @@ use bvr::analysis::suggest::{SuggestOptions, SuggestionType};
 use bvr::analysis::triage::{TriageOptions, TriageScoringOptions};
 use bvr::analysis::{Analyzer, Insights, MetricStatus};
 use bvr::cli::{BvrCommand, Cli, GraphFormat, GraphPreset, GraphStyle};
-use bvr::loader;
+use bvr::loader::{self, IssueSnapshot};
 use bvr::robot::{
     compute_data_hash, default_field_descriptions, emit_with_stats, envelope, envelope_empty,
     generate_robot_capabilities, generate_robot_docs, generate_robot_schemas,
@@ -761,9 +761,11 @@ fn main() -> ExitCode {
                     include_closed: config.include_closed,
                     include_history: config.include_history,
                 };
-                let (issues, history_context) =
+                let (snapshot, history_context) =
                     load_issues_for_pages(&cli, options.include_history)?;
-                let store_context = resolve_store_context_for_cli(&cli, &issues);
+                snapshot.require_complete()?;
+                let store_context = resolve_store_context_for_cli(&cli, &snapshot);
+                let issues = snapshot.issues;
                 let provenance = store_context.as_ref().map(|ctx| &ctx.provenance);
                 let consistency = maybe_check_consistency(&cli, store_context.as_ref());
                 let count = count_pages_export_issues(&issues, &options);
@@ -887,7 +889,7 @@ fn main() -> ExitCode {
     };
 
     let load_start = std::time::Instant::now();
-    let (mut issues, pages_history_context) = match load_issues_for_pages(
+    let (snapshot, pages_history_context) = match load_issues_for_pages(
         &cli,
         cli.export_pages.is_some() && cli.pages_include_history,
     ) {
@@ -899,7 +901,17 @@ fn main() -> ExitCode {
     };
     let load_duration = load_start.elapsed();
 
-    let store_context = resolve_store_context_for_cli(&cli, &issues);
+    // Interactive views and published bundles can rebuild their own graphs.
+    // Don't hand them a partial snapshot as if it were the full input.
+    if (!cli.is_robot_command() || cli.export_pages.is_some() || cli.save_baseline.is_some())
+        && let Err(error) = snapshot.require_complete()
+    {
+        eprintln!("error: {error}");
+        return ExitCode::from(1);
+    }
+    let store_context = resolve_store_context_for_cli(&cli, &snapshot);
+    let readiness_withheld = snapshot.readiness_withheld();
+    let mut issues = snapshot.issues;
     let source_provenance: Option<SourceProvenance> =
         store_context.as_ref().map(|ctx| ctx.provenance.clone());
     let store_consistency: Option<StoreConsistencyReport> =
@@ -993,6 +1005,11 @@ fn main() -> ExitCode {
         analyzer = Analyzer::new_with_config(scoped, &analysis_config);
     }
 
+    // Apply after every graph rebuild. A label, repository or root filter
+    // cannot restore a blocker that was rejected during the initial read.
+    if readiness_withheld {
+        analyzer.graph.withhold_readiness();
+    }
     let issues = &analyzer.issues;
 
     let (label_scope, label_context) = if let Some(ref label) = cli.label {
@@ -1076,7 +1093,12 @@ fn main() -> ExitCode {
                     unblocks: None,
                     claim_command: None,
                     show_command: None,
-                    message: Some("No actionable items available".to_string()),
+                    message: Some(if readiness_withheld {
+                        "Readiness withheld: inspect rejected JSONL records in source_provenance"
+                            .to_string()
+                    } else {
+                        "No actionable items available".to_string()
+                    }),
                 }
             };
 
@@ -1541,7 +1563,7 @@ fn main() -> ExitCode {
     }
 
     if cli.robot_capacity {
-        let output = build_robot_capacity_output(&issues, &cli);
+        let output = build_robot_capacity_output(issues, &cli, readiness_withheld);
 
         if let Err(error) = emit_with_stats(cli.format, &output, cli.stats) {
             eprintln!("error: {error}");
@@ -2759,7 +2781,7 @@ fn main() -> ExitCode {
                 }
 
                 let reload_start = std::time::Instant::now();
-                let (refreshed_issues, refreshed_history_context) =
+                let (refreshed, refreshed_history_context) =
                     match load_issues_for_pages(&cli, options.include_history) {
                         Ok(value) => value,
                         Err(error) => {
@@ -2770,6 +2792,13 @@ fn main() -> ExitCode {
                             continue;
                         }
                     };
+                if let Err(error) = refreshed.require_complete() {
+                    last_outcome = "reload failed";
+                    eprintln!("warning: reload failed: {error} (last good export still served)");
+                    continue;
+                }
+                let refreshed_ctx = resolve_store_context_for_cli(&cli, &refreshed);
+                let refreshed_issues = refreshed.issues;
                 let refreshed_issues = if let Some(repo_filter) = cli.repo.as_deref() {
                     filter_by_repo(refreshed_issues, repo_filter)
                 } else {
@@ -2795,7 +2824,6 @@ fn main() -> ExitCode {
                     cli.no_hooks,
                     Some(hook_project_dir.as_path()),
                     |resolved_export_path| {
-                        let refreshed_ctx = resolve_store_context_for_cli(&cli, &refreshed_issues);
                         let refreshed_provenance =
                             refreshed_ctx.as_ref().map(|ctx| &ctx.provenance);
                         let refreshed_consistency =
@@ -3594,15 +3622,17 @@ fn check_update_outcome(current: &str, latest: Result<String, String>) -> EarlyC
     }
 }
 
-fn load_issues(cli: &Cli) -> bvr::Result<Vec<bvr::model::Issue>> {
+fn load_issues(cli: &Cli) -> bvr::Result<IssueSnapshot> {
     if let Some(ref_name) = &cli.as_of {
         return load_issues_at_revision(cli, ref_name);
     }
 
     match resolve_issue_load_target(cli)? {
-        IssueLoadTarget::BeadsFile(path) => loader::load_issues_from_path(&path),
-        IssueLoadTarget::WorkspaceConfig(path) => loader::load_workspace_issues(&path),
-        IssueLoadTarget::RepoPath(repo_path) => loader::load_issues(repo_path.as_deref())
+        IssueLoadTarget::BeadsFile(path) => loader::load_issue_snapshot_from_path(&path),
+        IssueLoadTarget::WorkspaceConfig(path) => {
+            loader::load_workspace_snapshot(&path).map(|(snapshot, _)| snapshot)
+        }
+        IssueLoadTarget::RepoPath(repo_path) => loader::load_issue_snapshot(repo_path.as_deref())
             .map_err(|error| with_workspace_discovery_guidance(cli, error)),
     }
 }
@@ -3618,18 +3648,18 @@ struct PagesHistorySnapshot {
 fn load_issues_for_pages(
     cli: &Cli,
     include_history: bool,
-) -> bvr::Result<(Vec<bvr::model::Issue>, Vec<PagesHistorySnapshot>)> {
+) -> bvr::Result<(IssueSnapshot, Vec<PagesHistorySnapshot>)> {
     if !include_history {
         return load_issues(cli).map(|issues| (issues, Vec::new()));
     }
     let Some(revision) = cli.as_of.as_deref() else {
-        let issues = load_issues(cli)?;
+        let snapshot = load_issues(cli)?;
         let mut scan = GitHistoryScan::default();
         let mut revisions = BTreeMap::<PathBuf, Option<String>>::new();
         let mut snapshots = Vec::new();
         // Pin both source identity and its commit before hooks can rewrite
         // the same file, advance HEAD, or change the selected source.
-        for source in resolve_pages_history_sources(cli, Some(&issues))? {
+        for source in resolve_pages_history_sources(cli, Some(&snapshot.issues))? {
             let Some((repo, relative)) = pages_history_repository(&mut scan, &source)? else {
                 continue;
             };
@@ -3647,7 +3677,7 @@ fn load_issues_for_pages(
                 workspace_prefix: source.workspace_prefix,
             });
         }
-        return Ok((issues, snapshots));
+        return Ok((snapshot, snapshots));
     };
     // Carry the exact commit and selected path out of the historical load.
     // A before-export hook may advance HEAD or change the source metadata.
@@ -3675,7 +3705,10 @@ fn load_issues_for_pages(
             (issues, vec![snapshot])
         }
     };
-    eprintln!("Loaded {} issues (as-of: {revision})", loaded.0.len());
+    eprintln!(
+        "Loaded {} issues (as-of: {revision})",
+        loaded.0.issues.len()
+    );
     Ok(loaded)
 }
 
@@ -3871,7 +3904,7 @@ fn pages_history_revision(
 
 fn resolve_store_context_for_cli(
     cli: &Cli,
-    issues: &[bvr::model::Issue],
+    snapshot: &IssueSnapshot,
 ) -> Option<ResolvedStoreContext> {
     let ctx = if let Some(ref revision) = cli.as_of {
         let label = match resolve_issue_load_target(cli).ok() {
@@ -3894,7 +3927,7 @@ fn resolve_store_context_for_cli(
             }
         }
     };
-    ctx.map(|resolved| resolved.with_loaded_issues(issues))
+    ctx.map(|resolved| resolved.with_loaded_snapshot(snapshot))
 }
 
 fn maybe_check_consistency(
@@ -4211,7 +4244,7 @@ fn load_issues_from_git_relative_path(
     repo_root: &Path,
     relative_path: &Path,
     revision: &str,
-) -> bvr::Result<Vec<bvr::model::Issue>> {
+) -> bvr::Result<IssueSnapshot> {
     let bytes = read_historical_blob(
         repo_root,
         relative_path,
@@ -4527,7 +4560,7 @@ fn historical_metadata_jsonl_path(
 fn load_issues_from_history_beads_dir(
     beads_dir: &Path,
     revision: &str,
-) -> bvr::Result<Option<Vec<bvr::model::Issue>>> {
+) -> bvr::Result<Option<IssueSnapshot>> {
     load_issues_from_history_beads_dir_with_snapshot(beads_dir, revision)
         .map(|loaded| loaded.map(|(issues, _)| issues))
 }
@@ -4535,7 +4568,7 @@ fn load_issues_from_history_beads_dir(
 fn load_issues_from_history_beads_dir_with_snapshot(
     beads_dir: &Path,
     revision: &str,
-) -> bvr::Result<Option<(Vec<bvr::model::Issue>, PagesHistorySnapshot)>> {
+) -> bvr::Result<Option<(IssueSnapshot, PagesHistorySnapshot)>> {
     let beads_dir = loader::resolve_beads_redirect(beads_dir)?;
     let absolute_beads_dir = absolute_from_current_dir(&beads_dir);
     let Some(repo_root) = resolve_git_toplevel(
@@ -4595,17 +4628,14 @@ fn load_issues_from_history_beads_dir_with_snapshot(
     })
 }
 
-fn load_issues_from_history_file_path(
-    path: &Path,
-    revision: &str,
-) -> bvr::Result<Vec<bvr::model::Issue>> {
+fn load_issues_from_history_file_path(path: &Path, revision: &str) -> bvr::Result<IssueSnapshot> {
     load_issues_from_history_file_path_with_snapshot(path, revision).map(|(issues, _)| issues)
 }
 
 fn load_issues_from_history_file_path_with_snapshot(
     path: &Path,
     revision: &str,
-) -> bvr::Result<(Vec<bvr::model::Issue>, PagesHistorySnapshot)> {
+) -> bvr::Result<(IssueSnapshot, PagesHistorySnapshot)> {
     if path.is_dir() {
         return load_issues_from_history_beads_dir_with_snapshot(path, revision)?.ok_or_else(
             || {
@@ -4660,7 +4690,7 @@ fn load_issues_from_history_file_path_with_snapshot(
 fn load_workspace_issues_at_revision(
     config_path: &Path,
     revision: &str,
-) -> bvr::Result<Vec<bvr::model::Issue>> {
+) -> bvr::Result<IssueSnapshot> {
     load_workspace_issues_at_revision_with_snapshots(config_path, revision)
         .map(|(issues, _)| issues)
 }
@@ -4668,7 +4698,7 @@ fn load_workspace_issues_at_revision(
 fn load_workspace_issues_at_revision_with_snapshots(
     config_path: &Path,
     revision: &str,
-) -> bvr::Result<(Vec<bvr::model::Issue>, Vec<PagesHistorySnapshot>)> {
+) -> bvr::Result<(IssueSnapshot, Vec<PagesHistorySnapshot>)> {
     let config = loader::load_workspace_config(config_path)?;
     let workspace_root = loader::resolve_workspace_root(config_path);
     let enabled_repos = config
@@ -4682,7 +4712,7 @@ fn load_workspace_issues_at_revision_with_snapshots(
         .map(bvr::loader::WorkspaceRepoConfig::effective_prefix)
         .collect::<Vec<_>>();
 
-    let mut all_issues = Vec::new();
+    let mut all_issues = IssueSnapshot::default();
     let mut snapshots = Vec::new();
     let mut absent_repos = Vec::new();
     let mut loaded_repos = 0usize;
@@ -4698,16 +4728,16 @@ fn load_workspace_issues_at_revision_with_snapshots(
         let beads_dir = repo_path.join(repo.effective_beads_path(Some(&config.defaults)));
 
         match load_issues_from_history_beads_dir_with_snapshot(&beads_dir, revision) {
-            Ok(Some((mut issues, mut snapshot))) => {
+            Ok(Some((mut member, mut snapshot))) => {
                 loader::namespace_workspace_issues(
-                    &mut issues,
+                    &mut member.issues,
                     &prefix,
                     &repo_name,
                     &known_prefixes,
                 );
                 snapshot.workspace_prefix = Some(prefix);
                 snapshots.push(snapshot);
-                all_issues.append(&mut issues);
+                all_issues.append_repo(member, &repo_name);
                 loaded_repos += 1;
             }
             Ok(None) => {
@@ -4739,11 +4769,11 @@ fn load_workspace_issues_at_revision_with_snapshots(
     Ok((all_issues, snapshots))
 }
 
-fn load_issues_at_revision(cli: &Cli, revision: &str) -> bvr::Result<Vec<bvr::model::Issue>> {
-    let issues = load_historical_issues_for_load_target(cli, revision)?;
-
-    eprintln!("Loaded {} issues (as-of: {revision})", issues.len());
-    Ok(issues)
+fn load_issues_at_revision(cli: &Cli, revision: &str) -> bvr::Result<IssueSnapshot> {
+    let snapshot = load_historical_issues_for_load_target(cli, revision)?;
+    let count = snapshot.issues.len();
+    eprintln!("Loaded {count} issues (as-of: {revision})");
+    Ok(snapshot)
 }
 
 fn parse_suggest_type(raw: Option<&str>) -> bvr::Result<Option<SuggestionType>> {
@@ -4806,8 +4836,9 @@ fn load_issues_for_diff(cli: &Cli, diff_since: &str) -> bvr::Result<Vec<bvr::mod
         }
         let text = std::str::from_utf8(&bytes)
             .map_err(|error| invalid(format!("snapshot is not UTF-8: {error}")))?;
-        let mut issues =
-            parse_issues_from_jsonl_text(text).map_err(|error| invalid(error.to_string()))?;
+        let mut issues = parse_issues_from_jsonl_text(text)
+            .map_err(|error| invalid(error.to_string()))?
+            .issues;
         // When the current load target is a workspace, namespace the baseline
         // issues the same way the live workspace pipeline does, so diff IDs match.
         if let Ok(IssueLoadTarget::WorkspaceConfig(config_path)) = resolve_issue_load_target(cli) {
@@ -4843,7 +4874,7 @@ fn load_issues_for_diff(cli: &Cli, diff_since: &str) -> bvr::Result<Vec<bvr::mod
 fn load_historical_issues_for_load_target(
     cli: &Cli,
     reference: &str,
-) -> bvr::Result<Vec<bvr::model::Issue>> {
+) -> bvr::Result<IssueSnapshot> {
     match resolve_issue_load_target(cli)? {
         IssueLoadTarget::BeadsFile(path) => load_issues_from_history_file_path(&path, reference),
         IssueLoadTarget::WorkspaceConfig(path) => {
@@ -4863,11 +4894,13 @@ fn load_historical_issues_for_load_target(
 }
 
 fn load_issues_from_git_ref(cli: &Cli, reference: &str) -> bvr::Result<Vec<bvr::model::Issue>> {
-    load_historical_issues_for_load_target(cli, reference).map_err(|error| {
-        bvr::BvrError::InvalidArgument(format!(
-            "could not resolve --diff-since={reference} to a historical beads JSONL snapshot: {error}"
-        ))
-    })
+    load_historical_issues_for_load_target(cli, reference)
+        .map(|snapshot| snapshot.issues)
+        .map_err(|error| {
+            bvr::BvrError::InvalidArgument(format!(
+                "could not resolve --diff-since={reference} to a historical beads JSONL snapshot: {error}"
+            ))
+        })
 }
 
 fn resolve_diff_revision(cli: &Cli, reference: &str) -> String {
@@ -4924,7 +4957,7 @@ fn latest_commit_sha(cli: &Cli, scan: &mut GitHistoryScan) -> bvr::Result<Option
 /// Preserve the live loader's mixed-record tolerance and last-record-wins
 /// behavior, while refusing files that cannot establish a historical snapshot.
 /// In particular, a corrupt nonempty baseline is not an empty issue database.
-fn parse_issues_from_jsonl_text(text: &str) -> bvr::Result<Vec<bvr::model::Issue>> {
+fn parse_issues_from_jsonl_text(text: &str) -> bvr::Result<IssueSnapshot> {
     if text.contains('\0') {
         return Err(bvr::BvrError::InvalidIssue(
             "historical snapshot contains NUL bytes".to_string(),
@@ -4957,13 +4990,13 @@ fn parse_issues_from_jsonl_text(text: &str) -> bvr::Result<Vec<bvr::model::Issue
             )));
         }
     }
-    let issues = loader::parse_issues_from_text(text)?;
-    if nonblank && issues.is_empty() {
+    let snapshot = loader::parse_jsonl_snapshot(text)?;
+    if nonblank && snapshot.issues.is_empty() {
         return Err(bvr::BvrError::InvalidIssue(
             "nonempty historical snapshot contains no valid issue records".to_string(),
         ));
     }
-    Ok(issues)
+    Ok(snapshot)
 }
 
 fn build_robot_history_output(
@@ -5817,7 +5850,11 @@ fn generate_ideal_burndown_line(
     line
 }
 
-fn build_robot_capacity_output(issues: &[bvr::model::Issue], cli: &Cli) -> RobotCapacityOutput {
+fn build_robot_capacity_output(
+    issues: &[bvr::model::Issue],
+    cli: &Cli,
+    readiness_withheld: bool,
+) -> RobotCapacityOutput {
     let target_issues = if let Some(label) = cli
         .capacity_label
         .as_deref()
@@ -5969,6 +6006,11 @@ fn build_robot_capacity_output(issues: &[bvr::model::Issue], cli: &Cli) -> Robot
     });
     bottlenecks.truncate(5);
 
+    // Keep effort and chain statistics for the observed graph. Withholding
+    // picks must not turn its serial effort into apparent parallel capacity.
+    if readiness_withheld {
+        actionable.clear();
+    }
     RobotCapacityOutput {
         envelope: envelope(issues),
         agents,
@@ -9226,7 +9268,7 @@ mod tests {
             },
         ];
         let cli = Cli::parse_from(["bvr", "--robot-capacity"]);
-        let output = super::build_robot_capacity_output(&issues, &cli);
+        let output = super::build_robot_capacity_output(&issues, &cli, false);
         // The open record is still a root, while issue_map has the last closed
         // record. Historical root admission does not apply the child gate.
         assert_eq!(output.actionable, vec!["A"]);
@@ -9277,7 +9319,7 @@ mod tests {
             },
         ];
         let cli = Cli::parse_from(["bvr", "--robot-capacity", "--capacity-label", "Api"]);
-        let output = super::build_robot_capacity_output(&issues, &cli);
+        let output = super::build_robot_capacity_output(&issues, &cli, false);
         // Median=100 within the selected label. A retains full-graph depth2
         // through C, while B has depth1. Capacity paths retain related edges.
         assert_eq!(output.total_minutes, 230);
@@ -9895,7 +9937,9 @@ mod tests {
             &repo_arg,
         ]);
         let _guard = CurrentDirGuard::outside_workspace();
-        let issues = load_issues(&cli).expect("load workspace issues at HEAD");
+        let issues = load_issues(&cli)
+            .expect("load workspace issues at HEAD")
+            .issues;
 
         assert_eq!(issues.len(), 2);
         assert!(
@@ -9923,7 +9967,9 @@ mod tests {
             "{\"id\":\"demo-3\",\"title\":\"still parsed\",\"status\":\"closed\",\"priority\":1,\"issue_type\":\"task\"}\n",
         );
 
-        let issues = parse_issues_from_jsonl_text(text).expect("tolerant parse must not fail");
+        let issues = parse_issues_from_jsonl_text(text)
+            .expect("tolerant parse must not fail")
+            .issues;
 
         let ids: Vec<&str> = issues.iter().map(|issue| issue.id.as_str()).collect();
         assert_eq!(
@@ -9940,7 +9986,9 @@ mod tests {
     fn historical_snapshot_parser_accepts_custom_status_only() {
         let text =
             r#"{"id":"REF-1","title":"Glossary","status":"reference","issue_type":"vocabulary"}"#;
-        let issues = parse_issues_from_jsonl_text(text).expect("valid custom-status snapshot");
+        let issues = parse_issues_from_jsonl_text(text)
+            .expect("valid custom-status snapshot")
+            .issues;
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].id, "REF-1");
         assert_eq!(issues[0].status, "reference");
@@ -9954,11 +10002,14 @@ mod tests {
             assert!(
                 parse_issues_from_jsonl_text(text)
                     .expect("empty snapshot")
+                    .issues
                     .is_empty()
             );
         }
         let text = r#"{"id":"SAFE-1","title":"ordinary","status":"open","issue_type":"task","description":"<<<<<<< text\n=======\n>>>>>>> text\u0000"}"#;
-        let issues = parse_issues_from_jsonl_text(text).expect("escaped issue text");
+        let issues = parse_issues_from_jsonl_text(text)
+            .expect("escaped issue text")
+            .issues;
         assert_eq!(issues.len(), 1);
         assert!(issues[0].description.contains('\0'));
     }

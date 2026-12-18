@@ -12,9 +12,9 @@ use sha2::{Digest, Sha256};
 
 use crate::Result;
 use crate::loader::{
-    BEADS_DB_ENV, DATA_SOURCE_ENV, IssueSource, beads_db_env_file, data_source_mode_label,
-    find_jsonl_path, is_bd_workspace, is_sqlite_path, read_beads_metadata, resolve_beads_redirect,
-    resolve_metadata_path, select_issue_source, sqlite_wal_path,
+    BEADS_DB_ENV, DATA_SOURCE_ENV, IssueSnapshot, IssueSource, JsonlLoadReport, beads_db_env_file,
+    data_source_mode_label, find_jsonl_path, is_bd_workspace, is_sqlite_path, read_beads_metadata,
+    resolve_beads_redirect, resolve_metadata_path, select_issue_source, sqlite_wal_path,
 };
 use crate::model::Issue;
 use crate::robot::{compute_data_hash, hex_lower};
@@ -103,6 +103,8 @@ pub struct StoreSnapshotInfo {
     pub issue_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jsonl_load: Option<JsonlLoadReport>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -291,6 +293,15 @@ pub struct ResolvedStoreContext {
 
 impl ResolvedStoreContext {
     #[must_use]
+    pub fn with_loaded_snapshot(mut self, snapshot: &IssueSnapshot) -> Self {
+        self.provenance
+            .selected
+            .jsonl_load
+            .clone_from(&snapshot.jsonl_load);
+        self.with_loaded_issues(&snapshot.issues)
+    }
+
+    #[must_use]
     pub fn with_loaded_issues(mut self, issues: &[Issue]) -> Self {
         let count = issues.len();
         let hash = compute_data_hash(issues);
@@ -336,6 +347,7 @@ fn snapshot_info_for_file(kind: StoreKind, path: &Path) -> StoreSnapshotInfo {
         wal_size_bytes,
         issue_count: None,
         data_hash: None,
+        jsonl_load: None,
     }
 }
 
@@ -596,6 +608,7 @@ pub fn resolve_store_context_for_as_of(revision: &str, target_label: &str) -> Re
                 wal_size_bytes: None,
                 issue_count: None,
                 data_hash: None,
+                jsonl_load: None,
             },
             peer: None,
             selection_reason: SelectionReason::GitAsOf,
@@ -1024,7 +1037,11 @@ fn read_jsonl_summaries_bounded(
         };
         issue.status = issue.normalized_status();
         if issue.validate().is_err() {
-            continue;
+            return Err(BoundedReadError::Incomplete {
+                status: ConsistencyStatus::Incomplete,
+                reason: "jsonl_records_rejected",
+                detail: format!("JSONL line {line_no} failed issue validation"),
+            });
         }
         let summary = IssueSummary::from_issue(&issue);
         let is_new = !summaries.contains_key(&summary.id);
@@ -1599,6 +1616,27 @@ where
     let started = Instant::now();
     let provenance = context.provenance.clone();
 
+    // A selected JSONL stream may have no peer and may not even be seekable.
+    // The tolerant loader already knows whether it had to drop any records.
+    if let Some(load) = &provenance.selected.jsonl_load
+        && load.readiness_withheld
+    {
+        let detail = format!(
+            "{} of {} JSONL records rejected. Inspect provenance.selected.jsonl_load.rejections before relying on readiness.",
+            load.rejected_records, load.records
+        );
+        let count = provenance.selected.issue_count;
+        return incomplete_report(
+            provenance,
+            ConsistencyStatus::Incomplete,
+            "jsonl_records_rejected",
+            detail,
+            limits,
+            (count, None),
+            false,
+        );
+    }
+
     match (context.jsonl_path.as_deref(), context.sqlite_path.as_deref()) {
         (None, None) => StoreConsistencyReport {
             status: ConsistencyStatus::NotApplicable,
@@ -1705,9 +1743,18 @@ fn incomplete_report(
     let (jsonl_issue_count, sqlite_issue_count) = counts;
     let mut hints = vec![
         "Check was incomplete and MUST NOT be treated as a verified match.".to_string(),
-        "Wait for any active `br` write/sync transaction to settle and re-run `bvr --robot-consistency`, or inspect substrate health with `br sync --status` and `br doctor`."
-            .to_string(),
     ];
+    if reason == "jsonl_records_rejected" {
+        hints.push(
+            "Inspect the rejected rows in the source or obtain a complete export before planning."
+                .to_string(),
+        );
+    } else {
+        hints.push(
+            "Wait for any active `br` write/sync transaction to settle and re-run `bvr --robot-consistency`, or inspect substrate health with `br sync --status` and `br doctor`."
+                .to_string(),
+        );
+    }
     if reason == "issue_limit_exceeded" || reason == "time_budget_exceeded" {
         hints.push(
             "Increase limits with `--consistency-timeout-ms <ms>` or `--consistency-max-issues <n>` for larger stores."

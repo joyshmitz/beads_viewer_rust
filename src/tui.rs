@@ -71,13 +71,15 @@ impl BackgroundModeConfig {
 
     #[cfg(not(test))]
     fn load_issues(&self) -> Result<Vec<Issue>> {
-        let issues = if let Some(path) = self.beads_file.as_deref() {
-            loader::load_issues_from_path(path)?
+        let snapshot = if let Some(path) = self.beads_file.as_deref() {
+            loader::load_issue_snapshot_from_path(path)?
         } else if let Some(path) = self.workspace_config.as_deref() {
-            loader::load_workspace_issues(path)?
+            loader::load_workspace_snapshot(path)?.0
         } else {
-            loader::load_issues(self.repo_path.as_deref())?
+            loader::load_issue_snapshot(self.repo_path.as_deref())?
         };
+        snapshot.require_complete()?;
+        let issues = snapshot.issues;
 
         if let Some(repo_filter) = self.repo_filter.as_deref() {
             Ok(filter_issues_by_repo(issues, repo_filter))
@@ -16064,10 +16066,14 @@ impl BvrApp {
 
     fn refresh_from_disk(&mut self) {
         let repo_path = self.repo_root.as_deref();
-        let issues = match loader::load_issues(repo_path) {
-            Ok(issues) => issues,
-            Err(_) => return, // silently ignore — data unchanged
+        let Ok(snapshot) = loader::load_issue_snapshot(repo_path) else {
+            return;
         };
+        if let Err(error) = snapshot.require_complete() {
+            self.status_msg = format!("Refresh skipped: {error}").into();
+            return;
+        }
+        let issues = snapshot.issues;
 
         // Preserve selection by ID when possible.
         let selected_id = self

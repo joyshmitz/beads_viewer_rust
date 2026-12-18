@@ -1777,6 +1777,64 @@ mod historical_snapshot_integrity {
     }
 
     #[test]
+    fn rejected_jsonl_rows_follow_the_selected_workspace_revision() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let a = root.join("a");
+        let b = root.join("b");
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        initialize(&a);
+        initialize(&b);
+        let file = a.join(".beads/issues.jsonl");
+        // A wholly corrupt historical file is a hard error. Keep one valid
+        // closed issue to exercise the separate mixed-record path.
+        let closed = issue_line("C", "Finished", "closed", 2);
+        let member = |status| format!("{closed}\n{}", issue_line("B", "Blocker", status, 2));
+        let child = serde_json::json!({
+            "id":"X", "title":"Dependent", "issue_type":"task", "status":"open",
+            "dependencies":[{"issue_id":"X","depends_on_id":"a-B","type":"blocks"}]
+        });
+        fs::write(b.join(".beads/issues.jsonl"), child.to_string()).unwrap();
+        fs::write(&file, member(" ")).unwrap();
+        commit(&a, "rejected blocker");
+        commit(&b, "dependent");
+        fs::write(
+            root.join("workspace.yaml"),
+            "repos:\n  - name: first\n    path: a\n    prefix: a-\n  - name: second\n    path: b\n    prefix: b-\n",
+        )
+        .unwrap();
+        let args = [
+            "--workspace",
+            "workspace.yaml",
+            "--robot-plan",
+            "--format",
+            "json",
+        ];
+        let partial = json(root, &args);
+        assert_eq!(partial["plan"]["tracks"], serde_json::json!([]));
+        let check_load = |output: &Value| {
+            let selected = &output["source_provenance"]["selected"];
+            assert_eq!(selected["issue_count"], 2);
+            assert_eq!(selected["jsonl_load"]["records"], 3);
+            let sample = &selected["jsonl_load"]["rejections"][0];
+            assert_eq!(sample["repo"], "first");
+            assert_eq!(sample["id"], "B");
+        };
+        check_load(&partial);
+        fs::write(&file, member("open")).unwrap();
+        let live = json(root, &args);
+        assert_eq!(live["plan"]["total_actionable"], 1);
+        assert_eq!(live["plan"]["tracks"][0]["items"][0]["id"], "a-B");
+        let mut historical = args.to_vec();
+        historical.extend(["--as-of", "HEAD"]);
+        let old = json(root, &historical);
+        check_load(&old);
+        assert_eq!(old["plan"]["tracks"], serde_json::json!([]));
+        assert_eq!(old["data_hash"], partial["data_hash"]);
+    }
+
+    #[test]
     fn mixed_record_tolerance_keeps_only_the_last_valid_record_per_id() {
         let directory = tempfile::tempdir().expect("duplicate history fixture");
         let root = directory.path();

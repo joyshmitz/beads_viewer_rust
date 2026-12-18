@@ -468,6 +468,10 @@ impl Analyzer {
         by_label: Option<&str>,
         by_assignee: Option<&str>,
     ) -> Vec<Recommendation> {
+        // Priority also generates claim commands outside the actionable set.
+        if self.graph.readiness_withheld() {
+            return Vec::new();
+        }
         let triage = self.triage(TriageOptions {
             group_by_track: false,
             group_by_label: false,

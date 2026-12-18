@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use crate::model::{Issue, Sprint};
 use crate::{BvrError, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub const BEADS_DIR_ENV: &str = "BEADS_DIR";
 static ROBOT_WARNING_SUPPRESSION: AtomicBool = AtomicBool::new(false);
@@ -99,8 +99,115 @@ pub struct WorkspaceLoadSummary {
 struct WorkspaceRepoLoadResult {
     repo_name: String,
     prefix: String,
-    issues: Vec<Issue>,
+    snapshot: IssueSnapshot,
     error: Option<String>,
+}
+
+/// Keep evidence from the very same read as the issues, including for stdin,
+/// workspaces and Git snapshots. A second read could observe a different file.
+#[derive(Debug, Default, Clone)]
+pub struct IssueSnapshot {
+    pub issues: Vec<Issue>,
+    pub jsonl_load: Option<JsonlLoadReport>,
+}
+
+const MAX_REJECTION_SAMPLES: usize = 32;
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JsonlLoadReport {
+    /// Nonblank input records, before validation and last-valid-record wins.
+    pub records: usize,
+    pub blank_lines: usize,
+    pub duplicate_records: usize,
+    pub rejected_records: usize,
+    pub readiness_withheld: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rejections: Vec<JsonlRejection>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JsonlRejection {
+    pub line: usize,
+    pub reason: JsonlRejectionReason,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JsonlRejectionReason {
+    LineTooLong,
+    MalformedRecord,
+    InvalidIssue,
+}
+
+impl JsonlLoadReport {
+    fn reject(&mut self, line: usize, reason: JsonlRejectionReason, id: Option<&str>) {
+        self.rejected_records += 1;
+        self.readiness_withheld = true;
+        if self.rejections.len() < MAX_REJECTION_SAMPLES {
+            // Never copy raw rows, parser errors or arbitrarily long IDs to stdout.
+            self.rejections.push(JsonlRejection {
+                line,
+                reason,
+                id: id
+                    .filter(|id| id.len() <= 256 && !id.trim().is_empty())
+                    .map(str::to_owned),
+                repo: None,
+            });
+        }
+    }
+}
+
+impl IssueSnapshot {
+    fn from_issues(issues: Vec<Issue>) -> Self {
+        Self {
+            issues,
+            jsonl_load: None,
+        }
+    }
+
+    #[must_use]
+    pub fn readiness_withheld(&self) -> bool {
+        self.jsonl_load
+            .as_ref()
+            .is_some_and(|load| load.readiness_withheld)
+    }
+
+    /// Reject a partial refresh before replacing a previously trusted view.
+    pub fn require_complete(&self) -> Result<()> {
+        if let Some(load) = &self.jsonl_load
+            && load.readiness_withheld
+        {
+            return Err(BvrError::InvalidIssue(format!(
+                "{} rejected JSONL records; readiness withheld. Inspect --robot-consistency before retrying",
+                load.rejected_records
+            )));
+        }
+        Ok(())
+    }
+
+    /// One rejected row can remove a blocker in a different workspace member.
+    pub fn append_repo(&mut self, other: Self, repo: &str) {
+        self.issues.extend(other.issues);
+        if let Some(load) = other.jsonl_load {
+            let total = self.jsonl_load.get_or_insert_default();
+            total.records += load.records;
+            total.blank_lines += load.blank_lines;
+            total.duplicate_records += load.duplicate_records;
+            total.rejected_records += load.rejected_records;
+            total.readiness_withheld |= load.readiness_withheld;
+            for mut sample in load.rejections {
+                if total.rejections.len() == MAX_REJECTION_SAMPLES {
+                    break;
+                }
+                sample.repo = Some(repo.to_owned());
+                total.rejections.push(sample);
+            }
+        }
+    }
 }
 
 impl WorkspaceRepoConfig {
@@ -729,11 +836,15 @@ pub fn find_jsonl_path(beads_dir: &Path) -> Result<PathBuf> {
 }
 
 pub fn load_issues(repo_path: Option<&Path>) -> Result<Vec<Issue>> {
+    Ok(load_issue_snapshot(repo_path)?.issues)
+}
+
+pub fn load_issue_snapshot(repo_path: Option<&Path>) -> Result<IssueSnapshot> {
     if let Some(path) = beads_db_env_file() {
-        return load_issues_from_path(&path);
+        return load_issue_snapshot_from_path(&path);
     }
     let beads_dir = get_beads_dir(repo_path)?;
-    load_issues_from_beads_dir(&beads_dir)
+    load_snapshot_from_beads_dir(&beads_dir, DataSourceMode::from_environment()?)
 }
 
 // ---------------------------------------------------------------------------
@@ -1299,18 +1410,15 @@ fn parse_bd_export(mut reader: impl BufRead) -> BdSnapshotResult {
 /// Automatic SQLite reads can fall back to JSONL with a warning outside robot mode.
 /// Robot callers must explicitly select a saved JSONL snapshot after failure.
 pub fn load_issues_from_beads_dir(beads_dir: &Path) -> Result<Vec<Issue>> {
-    load_issues_from_beads_dir_with_mode(beads_dir, DataSourceMode::from_environment()?)
+    Ok(load_snapshot_from_beads_dir(beads_dir, DataSourceMode::from_environment()?)?.issues)
 }
 
-fn load_issues_from_beads_dir_with_mode(
-    beads_dir: &Path,
-    mode: DataSourceMode,
-) -> Result<Vec<Issue>> {
+fn load_snapshot_from_beads_dir(beads_dir: &Path, mode: DataSourceMode) -> Result<IssueSnapshot> {
     match select_issue_source_with_mode(beads_dir, mode)? {
-        IssueSource::Jsonl(path) => load_issues_from_file(&path),
-        IssueSource::Dolt(path) => load_issues_from_bd(&path),
+        IssueSource::Jsonl(path) => load_jsonl_snapshot(&path),
+        IssueSource::Dolt(path) => load_issues_from_bd(&path).map(IssueSnapshot::from_issues),
         IssueSource::Sqlite(db) => match load_issues_from_sqlite(&db) {
-            Ok(issues) => Ok(issues),
+            Ok(issues) => Ok(IssueSnapshot::from_issues(issues)),
             Err(BvrError::SqliteSource { path, message }) => {
                 if mode == DataSourceMode::Sqlite {
                     return Err(BvrError::SqliteSource { path, message });
@@ -1344,7 +1452,7 @@ fn load_issues_from_beads_dir_with_mode(
                     "could not read {} ({message}); falling back to the JSONL export",
                     path.display()
                 ));
-                load_issues_from_file(&jsonl).map_err(|fallback_error| BvrError::SqliteSource {
+                load_jsonl_snapshot(&jsonl).map_err(|fallback_error| BvrError::SqliteSource {
                     path,
                     message: format!(
                         "{message}; JSONL fallback {} failed: {fallback_error}",
@@ -1360,14 +1468,18 @@ fn load_issues_from_beads_dir_with_mode(
 /// Load issues from an explicit path: a `.beads` directory, a SQLite
 /// database (`.db`/`.sqlite`/`.sqlite3`), or a JSONL file.
 pub fn load_issues_from_path(path: &Path) -> Result<Vec<Issue>> {
+    Ok(load_issue_snapshot_from_path(path)?.issues)
+}
+
+pub fn load_issue_snapshot_from_path(path: &Path) -> Result<IssueSnapshot> {
     if path.is_dir() {
         let beads_dir = resolve_beads_redirect(path)?;
-        return load_issues_from_beads_dir(&beads_dir);
+        return load_snapshot_from_beads_dir(&beads_dir, DataSourceMode::from_environment()?);
     }
     if is_sqlite_path(path) {
-        return load_issues_from_sqlite(path);
+        return load_issues_from_sqlite(path).map(IssueSnapshot::from_issues);
     }
-    load_issues_from_file(path)
+    load_jsonl_snapshot(path)
 }
 
 /// Resolve the JSONL source whose committed snapshots can describe this load.
@@ -1913,6 +2025,11 @@ pub fn find_workspace_issue_paths(path: &Path) -> Result<Vec<PathBuf>> {
 pub fn load_workspace_issues_with_summary(
     path: &Path,
 ) -> Result<(Vec<Issue>, WorkspaceLoadSummary)> {
+    let (snapshot, summary) = load_workspace_snapshot(path)?;
+    Ok((snapshot.issues, summary))
+}
+
+pub fn load_workspace_snapshot(path: &Path) -> Result<(IssueSnapshot, WorkspaceLoadSummary)> {
     let config = load_workspace_config(path)?;
     let mode = DataSourceMode::from_environment()?;
     let workspace_root = resolve_workspace_root(path);
@@ -1943,22 +2060,22 @@ pub fn load_workspace_issues_with_summary(
         };
         let beads_dir = repo_path.join(repo.effective_beads_path(Some(&config.defaults)));
 
-        let repo_result = (|| -> Result<Vec<Issue>> {
+        let repo_result = (|| -> Result<IssueSnapshot> {
             let beads_dir = resolve_beads_redirect(&beads_dir)?;
-            let mut issues = load_issues_from_beads_dir_with_mode(&beads_dir, mode)?;
-            namespace_workspace_issues(&mut issues, &prefix, &repo_name, &known_prefixes);
-            for issue in &mut issues {
+            let mut snapshot = load_snapshot_from_beads_dir(&beads_dir, mode)?;
+            namespace_workspace_issues(&mut snapshot.issues, &prefix, &repo_name, &known_prefixes);
+            for issue in &mut snapshot.issues {
                 issue.workspace_repo_path = Some(repo_path.clone());
             }
-            Ok(issues)
+            Ok(snapshot)
         })();
 
         match repo_result {
-            Ok(issues) => {
+            Ok(snapshot) => {
                 per_repo_results.push(WorkspaceRepoLoadResult {
                     repo_name,
                     prefix,
-                    issues,
+                    snapshot,
                     error: None,
                 });
             }
@@ -1984,14 +2101,14 @@ pub fn load_workspace_issues_with_summary(
                 per_repo_results.push(WorkspaceRepoLoadResult {
                     repo_name,
                     prefix,
-                    issues: Vec::new(),
+                    snapshot: IssueSnapshot::default(),
                     error: Some(error.to_string()),
                 });
             }
         }
     }
 
-    let mut issues = Vec::<Issue>::new();
+    let mut snapshot = IssueSnapshot::default();
     let mut summary = WorkspaceLoadSummary {
         total_repos: per_repo_results.len(),
         ..WorkspaceLoadSummary::default()
@@ -2008,9 +2125,9 @@ pub fn load_workspace_issues_with_summary(
         if !result.prefix.trim().is_empty() {
             summary.repo_prefixes.push(result.prefix);
         }
-        summary.total_issues = summary.total_issues.saturating_add(result.issues.len());
-        issues.extend(result.issues);
+        snapshot.append_repo(result.snapshot, &result.repo_name);
     }
+    summary.total_issues = snapshot.issues.len();
 
     if summary.successful_repos == 0 && summary.failed_repos > 0 {
         return Err(BvrError::InvalidArgument(format!(
@@ -2019,7 +2136,7 @@ pub fn load_workspace_issues_with_summary(
         )));
     }
 
-    Ok((issues, summary))
+    Ok((snapshot, summary))
 }
 
 /// Deduplicate issues by ID, keeping the last occurrence (JSONL files
@@ -2045,29 +2162,53 @@ fn deduplicate_issues(issues: Vec<Issue>) -> Vec<Issue> {
 }
 
 pub fn load_issues_from_file(path: &Path) -> Result<Vec<Issue>> {
-    let file = File::open(path)?;
-    let mut reader = BufReader::new(file);
-    let mut issues = Vec::new();
+    Ok(load_jsonl_snapshot(path)?.issues)
+}
 
+fn load_jsonl_snapshot(path: &Path) -> Result<IssueSnapshot> {
+    read_jsonl_snapshot(BufReader::new(File::open(path)?), Some(path))
+}
+
+/// Parse issues from JSONL text (e.g., from Git history).
+pub fn parse_issues_from_text(text: &str) -> Result<Vec<Issue>> {
+    Ok(parse_jsonl_snapshot(text)?.issues)
+}
+
+pub fn parse_jsonl_snapshot(text: &str) -> Result<IssueSnapshot> {
+    read_jsonl_snapshot(text.as_bytes(), None)
+}
+
+fn read_jsonl_snapshot(mut reader: impl BufRead, path: Option<&Path>) -> Result<IssueSnapshot> {
+    let mut issues = Vec::new();
+    let mut load = JsonlLoadReport::default();
     let mut line_no = 0usize;
-    let mut line = String::new();
+    let mut raw = Vec::new();
+    let location = path.map_or_else(String::new, |p| format!(" in {}", p.display()));
 
     loop {
-        line.clear();
-        let bytes = reader.read_line(&mut line)?;
+        raw.clear();
+        let bytes = (&mut reader)
+            .take(MAX_LINE_BYTES as u64 + 1)
+            .read_until(b'\n', &mut raw)?;
         if bytes == 0 {
             break;
         }
         line_no += 1;
 
         if bytes > MAX_LINE_BYTES {
+            if !raw.ends_with(b"\n") {
+                reader.skip_until(b'\n')?;
+            }
+            load.records += 1;
+            load.reject(line_no, JsonlRejectionReason::LineTooLong, None);
             warn(format!(
-                "skipping line {line_no} in {}: line exceeds {MAX_LINE_BYTES} bytes",
-                path.display()
+                "skipping line {line_no}{location}: line exceeds {MAX_LINE_BYTES} bytes"
             ));
             continue;
         }
 
+        let line = std::str::from_utf8(&raw)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
         let trimmed = if line_no == 1 {
             line.trim_start_matches('\u{feff}').trim()
         } else {
@@ -2075,66 +2216,39 @@ pub fn load_issues_from_file(path: &Path) -> Result<Vec<Issue>> {
         };
 
         if trimmed.is_empty() {
+            load.blank_lines += 1;
             continue;
         }
 
+        load.records += 1;
         match serde_json::from_str::<Issue>(trimmed) {
             Ok(mut issue) => {
                 issue.status = issue.normalized_status();
                 if let Err(error) = issue.validate() {
+                    load.reject(line_no, JsonlRejectionReason::InvalidIssue, Some(&issue.id));
                     warn(format!(
-                        "skipping invalid issue on line {line_no} in {}: {error}",
-                        path.display()
+                        "skipping invalid issue on line {line_no}{location}: {error}"
                     ));
                     continue;
                 }
                 issues.push(issue);
             }
             Err(error) => {
+                load.reject(line_no, JsonlRejectionReason::MalformedRecord, None);
                 warn(format!(
-                    "skipping malformed JSON on line {line_no} in {}: {error}",
-                    path.display()
+                    "skipping malformed JSON on line {line_no}{location}: {error}"
                 ));
             }
         }
     }
 
-    Ok(deduplicate_issues(issues))
-}
-
-/// Parse issues from JSONL text (e.g., from `git show` output).
-pub fn parse_issues_from_text(text: &str) -> Result<Vec<Issue>> {
-    let mut issues = Vec::new();
-    for (line_no, raw_line) in text.lines().enumerate() {
-        let trimmed = if line_no == 0 {
-            raw_line.trim_start_matches('\u{feff}').trim()
-        } else {
-            raw_line.trim()
-        };
-        if trimmed.is_empty() {
-            continue;
-        }
-        match serde_json::from_str::<Issue>(trimmed) {
-            Ok(mut issue) => {
-                issue.status = issue.normalized_status();
-                if let Err(error) = issue.validate() {
-                    warn(format!(
-                        "skipping invalid issue on line {}: {error}",
-                        line_no + 1
-                    ));
-                    continue;
-                }
-                issues.push(issue);
-            }
-            Err(error) => {
-                warn(format!(
-                    "skipping malformed JSON on line {}: {error}",
-                    line_no + 1
-                ));
-            }
-        }
-    }
-    Ok(deduplicate_issues(issues))
+    let valid = issues.len();
+    let issues = deduplicate_issues(issues);
+    load.duplicate_records = valid - issues.len();
+    Ok(IssueSnapshot {
+        issues,
+        jsonl_load: Some(load),
+    })
 }
 
 pub fn load_sprints(repo_path: Option<&Path>) -> Result<Vec<Sprint>> {
@@ -2866,8 +2980,9 @@ mod tests {
             )
             .expect("healthy snapshot");
             assert_eq!(
-                load_issues_from_beads_dir_with_mode(&healthy, DataSourceMode::Auto)
+                load_snapshot_from_beads_dir(&healthy, DataSourceMode::Auto)
                     .expect("healthy repository control")
+                    .issues
                     .len(),
                 1
             );
@@ -3201,6 +3316,42 @@ mod tests {
         .unwrap();
         let issues = load_issues_from_file(&path).unwrap();
         assert_eq!(issues.len(), 1);
+    }
+
+    #[test]
+    fn jsonl_rejections_are_bounded_and_do_not_disclose_raw_rows() {
+        let body = format!(
+            "{}\n{}\n",
+            r#"{"id":"BAD","title":"private description","status":"","issue_type":"task"}"#,
+            "malformed\n".repeat(MAX_REJECTION_SAMPLES + 8)
+        );
+        let snapshot = parse_jsonl_snapshot(&body).unwrap();
+        assert!(snapshot.require_complete().is_err());
+        let report = snapshot.jsonl_load.unwrap();
+        assert_eq!(report.records, MAX_REJECTION_SAMPLES + 9);
+        assert_eq!(report.records, report.rejected_records);
+        assert_eq!(report.blank_lines, 1);
+        assert_eq!(report.rejections.len(), MAX_REJECTION_SAMPLES);
+        assert_eq!(report.rejections[0].id.as_deref(), Some("BAD"));
+        assert_eq!(report.rejections[1].line, 2);
+        assert_eq!(report.rejections[1].id, None);
+        let output = serde_json::to_string(&report).unwrap();
+        assert!(!output.contains("private description"));
+        assert!(!output.contains("malformed\\n"));
+    }
+
+    #[test]
+    fn jsonl_oversized_row_is_one_rejection_even_if_its_tail_looks_valid() {
+        let row = r#"{"id":"A","title":"A","status":"open","issue_type":"task"}"#;
+        let text = format!("{}{row}\n{row}\n", "x".repeat(MAX_LINE_BYTES + 1));
+        let snapshot = parse_jsonl_snapshot(&text).unwrap();
+        assert_eq!(snapshot.issues.len(), 1);
+        let report = snapshot.jsonl_load.unwrap();
+        assert_eq!(report.records, 2);
+        assert_eq!(report.rejected_records, 1);
+        assert_eq!(report.duplicate_records, 0);
+        assert_eq!(report.rejections[0].line, 1);
+        assert_eq!(report.rejections[0].reason, JsonlRejectionReason::LineTooLong);
     }
 
     #[test]
@@ -4486,7 +4637,7 @@ mod tests {
                 "{error}"
             );
         }
-        let error = load_issues_from_beads_dir_with_mode(dir.path(), DataSourceMode::Sqlite)
+        let error = load_snapshot_from_beads_dir(dir.path(), DataSourceMode::Sqlite)
             .expect_err("explicit SQLite load must honor the selection");
         assert!(
             error

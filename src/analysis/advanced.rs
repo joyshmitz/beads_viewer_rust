@@ -73,6 +73,14 @@ pub struct TopKItem {
 /// k-paths, cycle-break, parallel-cut, and parallel-gain.
 #[must_use]
 pub fn compute_top_k_set(graph: &IssueGraph, _metrics: &GraphMetrics, k: usize) -> TopKSetResult {
+    // The overview publishes claim commands for these candidates even when
+    // triage has no picks. Never infer unlocks from an incomplete snapshot.
+    if graph.readiness_withheld() {
+        return TopKSetResult {
+            items: Vec::new(),
+            total_unlocked: 0,
+        };
+    }
     let open_ids: Vec<String> = graph
         .issue_ids_sorted()
         .into_iter()

@@ -178,7 +178,7 @@ fn blocker_pair(updated_at: &str) -> [Value; 2] {
             "created_at": "2026-03-12T13:00:00Z", "updated_at": updated_at
         }),
         json!({
-            "id": "X", "title": "Dependent", "status": "open", "issue_type": "task",
+            "id": "X", "title": "Dependent", "status": "open", "issue_type": "task", "priority": 2,
             "dependencies": [{"issue_id": "X", "depends_on_id": "B", "type": "blocks"}]
         }),
     ]
@@ -311,6 +311,9 @@ fn jsonl_partial_load_keeps_evidence_but_no_claim_paths() {
     let graph = robot_json(root, &["--robot-graph"], 0);
     assert_eq!(graph["nodes"], 2);
     let hash = graph["data_hash"].as_str().unwrap();
+    let chain = robot_json(root, &["--robot-blocker-chain", "Y"], 0);
+    assert_eq!(chain["root_blockers"][0]["id"], "X");
+    assert_eq!(chain["root_blockers"][0]["actionable"], false);
     for flag in [
         "--robot-next",
         "--robot-orient",
@@ -325,7 +328,10 @@ fn jsonl_partial_load_keeps_evidence_but_no_claim_paths() {
         assert_eq!(report["data_hash"], hash, "{flag}");
         let body = report.to_string();
         assert!(!body.contains("br update"), "{flag} still offers a claim");
-        assert_eq!(report["store_consistency"]["check_complete"], false, "{flag}");
+        assert_eq!(
+            report["store_consistency"]["check_complete"], false,
+            "{flag}"
+        );
         match flag {
             "--robot-next" => assert!(report.get("id").is_none()),
             "--robot-orient" => {
@@ -345,6 +351,79 @@ fn jsonl_partial_load_keeps_evidence_but_no_claim_paths() {
             }
         }
     }
+}
+
+#[test]
+fn rejected_jsonl_record_prevents_false_match_even_when_sqlite_is_selected() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let beads = root.join(".beads");
+    fs::create_dir(&beads).unwrap();
+    write_sqlite(
+        &beads.join("beads.db"),
+        &[("X", "Dependent", "open", 2)],
+        &[("X", "B", "blocks")],
+        false,
+    );
+    let pair = blocker_pair("2026-03-12T11:41:23Z");
+    let jsonl = beads.join("issues.jsonl");
+    let check = |file, code| robot_json(root, &["--robot-consistency", "--beads-file", file], code);
+    // The surviving rows alone match the database. Validation of the extra
+    // row is the only thing that distinguishes the partial read.
+    write_jsonl(&jsonl, &pair[1..]);
+    assert_eq!(check(".beads/beads.db", 0)["status"], "verified_match");
+    write_jsonl(&jsonl, &pair);
+    let before = dir_fingerprint(&beads);
+    for source in [".beads/beads.db", ".beads/issues.jsonl"] {
+        let report = check(source, 2);
+        assert_eq!(report["status"], "incomplete");
+        assert_eq!(report["check_complete"], false);
+        assert_eq!(report["incomplete_reason"], "jsonl_records_rejected");
+        assert_eq!(dir_fingerprint(&beads), before);
+    }
+}
+
+#[test]
+fn malformed_jsonl_withholds_scoped_picks_even_without_a_known_blocker_id() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let valid = json!({
+        "id":"X", "title":"Dependent", "status":"open", "issue_type":"task",
+        "labels":["scope"]
+    });
+    fs::write(root.join("mixed.jsonl"), format!("{valid}\ntruncated\n")).unwrap();
+    for flags in [
+        ["--robot-next", "--graph-root", "X"],
+        ["--robot-triage", "--label", "scope"],
+    ] {
+        let mut args = vec!["--db", "mixed.jsonl"];
+        args.extend(flags);
+        let output = robot_json(root, &args, 0);
+        assert!(output.get("id").is_none());
+        assert!(!output.to_string().contains("br update"));
+        let load = &output["source_provenance"]["selected"]["jsonl_load"];
+        assert_eq!(load["readiness_withheld"], true);
+        assert_eq!(
+            load["rejections"],
+            json!([{"line":2, "reason":"malformed_record"}])
+        );
+    }
+    let output = bvr_cmd(root)
+        .args([
+            "--robot-triage",
+            "--brief",
+            "--db",
+            "mixed.jsonl",
+            "--format",
+            "toon",
+        ])
+        .env("TOON_KEY_FOLDING", "off")
+        .assert()
+        .success();
+    let toon = std::str::from_utf8(&output.get_output().stdout).unwrap();
+    assert!(toon.contains("readiness_withheld: true"), "{toon}");
+    assert!(!toon.contains("br update"), "{toon}");
+    assert!(!toon.contains("truncated"), "{toon}");
 }
 
 // Neither a pending WAL transaction nor an exclusive database lock may

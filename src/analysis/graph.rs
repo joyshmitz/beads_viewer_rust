@@ -284,6 +284,7 @@ pub struct IssueGraph {
     successors: Vec<Vec<usize>>,   // issue -> blockers
     predecessors: Vec<Vec<usize>>, // issue <- dependents
     edge_count: usize,
+    readiness_withheld: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -457,7 +458,19 @@ impl IssueGraph {
             successors,
             predecessors,
             edge_count,
+            readiness_withheld: false,
         }
+    }
+
+    /// Retain the graph for inspection, but do not infer readiness from missing
+    /// edges when the source rejected records. Applies to simulations too.
+    pub const fn withhold_readiness(&mut self) {
+        self.readiness_withheld = true;
+    }
+
+    #[must_use]
+    pub const fn readiness_withheld(&self) -> bool {
+        self.readiness_withheld
     }
 
     #[must_use]
@@ -618,6 +631,9 @@ impl IssueGraph {
     }
 
     fn dependency_unblocked_ids_with_closed(&self, completed: Option<&str>) -> Vec<String> {
+        if self.readiness_withheld {
+            return Vec::new();
+        }
         let is_open = |issue: &Issue| issue.is_open_like() && completed != Some(issue.id.as_str());
         // Phase 1: Compute directly blocked issues (open blocking dependencies).
         let mut directly_blocked = HashSet::<&str>::new();

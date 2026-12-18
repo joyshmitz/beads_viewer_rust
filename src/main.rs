@@ -901,16 +901,11 @@ fn main() -> ExitCode {
     };
     let load_duration = load_start.elapsed();
 
-    // Interactive views and published bundles can rebuild their own graphs.
-    // Don't hand them a partial snapshot as if it were the full input.
-    if (!cli.is_robot_command() || cli.export_pages.is_some() || cli.save_baseline.is_some())
-        && let Err(error) = snapshot.require_complete()
-    {
-        eprintln!("error: {error}");
-        return ExitCode::from(1);
-    }
+    // Check writes at dispatch time. A higher-priority robot command may
+    // consume these flags without ever publishing a baseline or bundle.
+    let completeness = snapshot.require_complete();
     let store_context = resolve_store_context_for_cli(&cli, &snapshot);
-    let readiness_withheld = snapshot.readiness_withheld();
+    let readiness_withheld = completeness.is_err();
     let mut issues = snapshot.issues;
     let source_provenance: Option<SourceProvenance> =
         store_context.as_ref().map(|ctx| ctx.provenance.clone());
@@ -1094,7 +1089,7 @@ fn main() -> ExitCode {
                     claim_command: None,
                     show_command: None,
                     message: Some(if readiness_withheld {
-                        "Readiness withheld: inspect rejected JSONL records in source_provenance"
+                        "Readiness withheld. Inspect source_provenance.selected for incomplete input."
                             .to_string()
                     } else {
                         "No actionable items available".to_string()
@@ -1418,6 +1413,10 @@ fn main() -> ExitCode {
     }
 
     if let Some(export_path) = cli.export_graph.as_deref() {
+        if let Err(error) = completeness {
+            eprintln!("error: {error}");
+            return ExitCode::from(1);
+        }
         let export_target = resolve_graph_export_target(export_path, cli.graph_format);
 
         match export_target {
@@ -1493,8 +1492,8 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         };
 
-        let before_issues = match load_issues_for_diff(&cli, diff_since) {
-            Ok(issues) => issues,
+        let before = match load_issues_for_diff(&cli, diff_since) {
+            Ok(snapshot) => snapshot,
             Err(error) => {
                 eprintln!("error: {error}");
                 return ExitCode::from(1);
@@ -1503,7 +1502,7 @@ fn main() -> ExitCode {
 
         let resolved_revision = resolve_diff_revision(&cli, diff_since);
         let diff = bvr::analysis::diff::compare_snapshots_with_metadata(
-            &before_issues,
+            &before.issues,
             &issues,
             &bvr::analysis::diff::DiffMetadata {
                 from_timestamp: "0001-01-01T00:00:00Z".to_string(),
@@ -1515,7 +1514,8 @@ fn main() -> ExitCode {
         let output = RobotDiffOutput {
             envelope: envelope(&issues),
             resolved_revision,
-            from_data_hash: compute_data_hash(&before_issues),
+            from_data_hash: compute_data_hash(&before.issues),
+            from_jsonl_load: before.jsonl_load,
             to_data_hash: compute_data_hash(&issues),
             diff,
         };
@@ -2221,6 +2221,10 @@ fn main() -> ExitCode {
     });
 
     if let Some(ref description) = cli.save_baseline {
+        if let Err(error) = completeness {
+            eprintln!("error: {error}");
+            return ExitCode::from(1);
+        }
         if is_multi_repo {
             eprintln!(
                 "warning: baselines are not fully supported for multi-repo workspaces. \
@@ -2415,6 +2419,13 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
         return ExitCode::SUCCESS;
+    }
+
+    // Scripts, reports and interactive views below do not all carry robot
+    // provenance. Never give them a partial snapshot as a complete input.
+    if let Err(error) = completeness {
+        eprintln!("error: {error}");
+        return ExitCode::from(1);
     }
 
     // --emit-script: generate shell script from triage recommendations
@@ -4814,7 +4825,7 @@ fn resolve_forecast_sprint_beads(cli: &Cli, sprint_id: &str) -> bvr::Result<BTre
     Ok(sprint.bead_ids.into_iter().collect())
 }
 
-fn load_issues_for_diff(cli: &Cli, diff_since: &str) -> bvr::Result<Vec<bvr::model::Issue>> {
+fn load_issues_for_diff(cli: &Cli, diff_since: &str) -> bvr::Result<IssueSnapshot> {
     if let Some(path) = resolve_cli_reference_file_path(diff_since, cli) {
         use std::io::Read;
 
@@ -4836,9 +4847,8 @@ fn load_issues_for_diff(cli: &Cli, diff_since: &str) -> bvr::Result<Vec<bvr::mod
         }
         let text = std::str::from_utf8(&bytes)
             .map_err(|error| invalid(format!("snapshot is not UTF-8: {error}")))?;
-        let mut issues = parse_issues_from_jsonl_text(text)
-            .map_err(|error| invalid(error.to_string()))?
-            .issues;
+        let mut snapshot =
+            parse_issues_from_jsonl_text(text).map_err(|error| invalid(error.to_string()))?;
         // When the current load target is a workspace, namespace the baseline
         // issues the same way the live workspace pipeline does, so diff IDs match.
         if let Ok(IssueLoadTarget::WorkspaceConfig(config_path)) = resolve_issue_load_target(cli) {
@@ -4857,7 +4867,7 @@ fn load_issues_for_diff(cli: &Cli, diff_since: &str) -> bvr::Result<Vec<bvr::mod
                     let repo_name = repo.effective_name();
                     let known_prefixes = vec![prefix.clone()];
                     loader::namespace_workspace_issues(
-                        &mut issues,
+                        &mut snapshot.issues,
                         &prefix,
                         &repo_name,
                         &known_prefixes,
@@ -4865,7 +4875,7 @@ fn load_issues_for_diff(cli: &Cli, diff_since: &str) -> bvr::Result<Vec<bvr::mod
                 }
             }
         }
-        return Ok(issues);
+        return Ok(snapshot);
     }
 
     load_issues_from_git_ref(cli, diff_since)
@@ -4893,9 +4903,8 @@ fn load_historical_issues_for_load_target(
     }
 }
 
-fn load_issues_from_git_ref(cli: &Cli, reference: &str) -> bvr::Result<Vec<bvr::model::Issue>> {
+fn load_issues_from_git_ref(cli: &Cli, reference: &str) -> bvr::Result<IssueSnapshot> {
     load_historical_issues_for_load_target(cli, reference)
-        .map(|snapshot| snapshot.issues)
         .map_err(|error| {
             bvr::BvrError::InvalidArgument(format!(
                 "could not resolve --diff-since={reference} to a historical beads JSONL snapshot: {error}"
@@ -8617,6 +8626,8 @@ struct RobotDiffOutput {
     envelope: bvr::robot::RobotEnvelope,
     resolved_revision: String,
     from_data_hash: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    from_jsonl_load: Option<loader::JsonlLoadReport>,
     to_data_hash: String,
     diff: bvr::analysis::diff::SnapshotDiff,
 }

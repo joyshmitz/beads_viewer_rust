@@ -109,9 +109,12 @@ struct WorkspaceRepoLoadResult {
 pub struct IssueSnapshot {
     pub issues: Vec<Issue>,
     pub jsonl_load: Option<JsonlLoadReport>,
+    /// Enabled members that automatic workspace discovery could not load.
+    /// Their sources may not be JSONL, so never count them as rejected rows.
+    pub unavailable_repos: Vec<String>,
 }
 
-const MAX_REJECTION_SAMPLES: usize = 32;
+pub(crate) const MAX_REJECTION_SAMPLES: usize = 32;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JsonlLoadReport {
@@ -139,6 +142,7 @@ pub struct JsonlRejection {
 #[serde(rename_all = "snake_case")]
 pub enum JsonlRejectionReason {
     LineTooLong,
+    InvalidUtf8,
     MalformedRecord,
     InvalidIssue,
 }
@@ -165,19 +169,18 @@ impl IssueSnapshot {
     fn from_issues(issues: Vec<Issue>) -> Self {
         Self {
             issues,
-            jsonl_load: None,
+            ..Self::default()
         }
-    }
-
-    #[must_use]
-    pub fn readiness_withheld(&self) -> bool {
-        self.jsonl_load
-            .as_ref()
-            .is_some_and(|load| load.readiness_withheld)
     }
 
     /// Reject a partial refresh before replacing a previously trusted view.
     pub fn require_complete(&self) -> Result<()> {
+        if !self.unavailable_repos.is_empty() {
+            return Err(BvrError::InvalidIssue(format!(
+                "{} workspace sources unavailable. Inspect --robot-consistency before retrying",
+                self.unavailable_repos.len()
+            )));
+        }
         if let Some(load) = &self.jsonl_load
             && load.readiness_withheld
         {
@@ -192,6 +195,7 @@ impl IssueSnapshot {
     /// One rejected row can remove a blocker in a different workspace member.
     pub fn append_repo(&mut self, other: Self, repo: &str) {
         self.issues.extend(other.issues);
+        self.unavailable_repos.extend(other.unavailable_repos);
         if let Some(load) = other.jsonl_load {
             let total = self.jsonl_load.get_or_insert_default();
             total.records += load.records;
@@ -1452,13 +1456,18 @@ fn load_snapshot_from_beads_dir(beads_dir: &Path, mode: DataSourceMode) -> Resul
                     "could not read {} ({message}); falling back to the JSONL export",
                     path.display()
                 ));
-                load_jsonl_snapshot(&jsonl).map_err(|fallback_error| BvrError::SqliteSource {
-                    path,
-                    message: format!(
-                        "{message}; JSONL fallback {} failed: {fallback_error}",
-                        jsonl.display()
-                    ),
-                })
+                load_jsonl_snapshot(&jsonl)
+                    .and_then(|snapshot| {
+                        snapshot.require_complete()?;
+                        Ok(snapshot)
+                    })
+                    .map_err(|fallback_error| BvrError::SqliteSource {
+                        path,
+                        message: format!(
+                            "{message}; JSONL fallback {} failed: {fallback_error}",
+                            jsonl.display()
+                        ),
+                    })
             }
             Err(error) => Err(error),
         },
@@ -2136,6 +2145,14 @@ pub fn load_workspace_snapshot(path: &Path) -> Result<(IssueSnapshot, WorkspaceL
         )));
     }
 
+    if summary.failed_repos != 0 {
+        snapshot
+            .unavailable_repos
+            .extend_from_slice(&summary.failed_repo_names);
+        if let Some(load) = &mut snapshot.jsonl_load {
+            load.readiness_withheld = true;
+        }
+    }
     Ok((snapshot, summary))
 }
 
@@ -2207,8 +2224,12 @@ fn read_jsonl_snapshot(mut reader: impl BufRead, path: Option<&Path>) -> Result<
             continue;
         }
 
-        let line = std::str::from_utf8(&raw)
-            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+        let Ok(line) = std::str::from_utf8(&raw) else {
+            load.records += 1;
+            load.reject(line_no, JsonlRejectionReason::InvalidUtf8, None);
+            warn(format!("skipping line {line_no}{location}: invalid UTF-8"));
+            continue;
+        };
         let trimmed = if line_no == 1 {
             line.trim_start_matches('\u{feff}').trim()
         } else {
@@ -2248,6 +2269,7 @@ fn read_jsonl_snapshot(mut reader: impl BufRead, path: Option<&Path>) -> Result<
     Ok(IssueSnapshot {
         issues,
         jsonl_load: Some(load),
+        ..IssueSnapshot::default()
     })
 }
 
@@ -3323,7 +3345,7 @@ mod tests {
         let body = format!(
             "{}\n{}\n",
             r#"{"id":"BAD","title":"private description","status":"","issue_type":"task"}"#,
-            "malformed\n".repeat(MAX_REJECTION_SAMPLES + 8)
+            "private malformed content\n".repeat(MAX_REJECTION_SAMPLES + 8)
         );
         let snapshot = parse_jsonl_snapshot(&body).unwrap();
         assert!(snapshot.require_complete().is_err());
@@ -3337,7 +3359,7 @@ mod tests {
         assert_eq!(report.rejections[1].id, None);
         let output = serde_json::to_string(&report).unwrap();
         assert!(!output.contains("private description"));
-        assert!(!output.contains("malformed\\n"));
+        assert!(!output.contains("private malformed content"));
     }
 
     #[test]
@@ -3351,7 +3373,10 @@ mod tests {
         assert_eq!(report.rejected_records, 1);
         assert_eq!(report.duplicate_records, 0);
         assert_eq!(report.rejections[0].line, 1);
-        assert_eq!(report.rejections[0].reason, JsonlRejectionReason::LineTooLong);
+        assert_eq!(
+            report.rejections[0].reason,
+            JsonlRejectionReason::LineTooLong
+        );
     }
 
     #[test]

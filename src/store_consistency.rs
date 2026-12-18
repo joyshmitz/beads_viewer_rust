@@ -105,6 +105,8 @@ pub struct StoreSnapshotInfo {
     pub data_hash: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub jsonl_load: Option<JsonlLoadReport>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unavailable_repos: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -296,6 +298,10 @@ impl ResolvedStoreContext {
     pub fn with_loaded_snapshot(mut self, snapshot: &IssueSnapshot) -> Self {
         self.provenance
             .selected
+            .unavailable_repos
+            .clone_from(&snapshot.unavailable_repos);
+        self.provenance
+            .selected
             .jsonl_load
             .clone_from(&snapshot.jsonl_load);
         self.with_loaded_issues(&snapshot.issues)
@@ -348,6 +354,7 @@ fn snapshot_info_for_file(kind: StoreKind, path: &Path) -> StoreSnapshotInfo {
         issue_count: None,
         data_hash: None,
         jsonl_load: None,
+        unavailable_repos: Vec::new(),
     }
 }
 
@@ -609,6 +616,7 @@ pub fn resolve_store_context_for_as_of(revision: &str, target_label: &str) -> Re
                 issue_count: None,
                 data_hash: None,
                 jsonl_load: None,
+                unavailable_repos: Vec::new(),
             },
             peer: None,
             selection_reason: SelectionReason::GitAsOf,
@@ -1616,6 +1624,18 @@ where
     let started = Instant::now();
     let provenance = context.provenance.clone();
 
+    if !provenance.selected.unavailable_repos.is_empty() {
+        return incomplete_report(
+            provenance,
+            ConsistencyStatus::Incomplete,
+            "workspace_sources_unavailable",
+            "Some enabled repositories could not be loaded. See provenance.selected.unavailable_repos.".to_string(),
+            limits,
+            (None, None),
+            false,
+        );
+    }
+
     // A selected JSONL stream may have no peer and may not even be seekable.
     // The tolerant loader already knows whether it had to drop any records.
     if let Some(load) = &provenance.selected.jsonl_load
@@ -1625,7 +1645,12 @@ where
             "{} of {} JSONL records rejected. Inspect provenance.selected.jsonl_load.rejections before relying on readiness.",
             load.rejected_records, load.records
         );
-        let count = provenance.selected.issue_count;
+        // A workspace can include several kinds of stores.
+        let count = if provenance.selected.kind == StoreKind::Workspace {
+            None
+        } else {
+            provenance.selected.issue_count
+        };
         return incomplete_report(
             provenance,
             ConsistencyStatus::Incomplete,
@@ -1741,10 +1766,11 @@ fn incomplete_report(
     truncated: bool,
 ) -> StoreConsistencyReport {
     let (jsonl_issue_count, sqlite_issue_count) = counts;
-    let mut hints = vec![
-        "Check was incomplete and MUST NOT be treated as a verified match.".to_string(),
-    ];
-    if reason == "jsonl_records_rejected" {
+    let mut hints =
+        vec!["Check was incomplete and MUST NOT be treated as a verified match.".to_string()];
+    if reason == "workspace_sources_unavailable" {
+        hints.push("Verify the paths and sources of all enabled workspace members.".to_string());
+    } else if reason == "jsonl_records_rejected" {
         hints.push(
             "Inspect the rejected rows in the source or obtain a complete export before planning."
                 .to_string(),

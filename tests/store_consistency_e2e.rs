@@ -381,6 +381,19 @@ fn rejected_jsonl_record_prevents_false_match_even_when_sqlite_is_selected() {
         assert_eq!(report["incomplete_reason"], "jsonl_records_rejected");
         assert_eq!(dir_fingerprint(&beads), before);
     }
+    for (bad, reason) in [
+        ("{\"id\":\"B\"".to_string(), "jsonl_parse_error"),
+        (
+            "x".repeat(10 * 1024 * 1024 + 1),
+            "jsonl_line_limit_exceeded",
+        ),
+    ] {
+        fs::write(&jsonl, format!("{}\n{bad}\n", pair[1])).unwrap();
+        let report = check(".beads/beads.db", 2);
+        assert_eq!(report["status"], "unstable");
+        assert_eq!(report["check_complete"], false);
+        assert_eq!(report["incomplete_reason"], reason);
+    }
 }
 
 #[test]
@@ -394,19 +407,46 @@ fn malformed_jsonl_withholds_scoped_picks_even_without_a_known_blocker_id() {
     fs::write(root.join("mixed.jsonl"), format!("{valid}\ntruncated\n")).unwrap();
     for flags in [
         ["--robot-next", "--graph-root", "X"],
+        ["--robot-next", "--label", "scope"],
+        ["--robot-plan", "--label", "scope"],
         ["--robot-triage", "--label", "scope"],
+        ["--robot-plan", "--save-baseline", "mixed"],
+        ["--robot-plan", "--export-pages", "site"],
     ] {
         let mut args = vec!["--db", "mixed.jsonl"];
         args.extend(flags);
         let output = robot_json(root, &args, 0);
         assert!(output.get("id").is_none());
         assert!(!output.to_string().contains("br update"));
+        assert!(!root.join("site").exists());
+        if flags[0] == "--robot-plan" {
+            assert_eq!(output["plan"]["tracks"], json!([]));
+        }
         let load = &output["source_provenance"]["selected"]["jsonl_load"];
         assert_eq!(load["readiness_withheld"], true);
         assert_eq!(
             load["rejections"],
             json!([{"line":2, "reason":"malformed_record"}])
         );
+    }
+    // When the write itself is the requested operation it must fail before
+    // creating a baseline, overwriting an export or producing a script.
+    let before = dir_fingerprint(root);
+    for action in [
+        &["--save-baseline", "mixed"][..],
+        &["--export-pages", "site"],
+        &["--export-graph", "graph.json"],
+        &["--emit-script"],
+    ] {
+        let result = bvr_cmd(root)
+            .args(["--db", "mixed.jsonl"])
+            .args(action)
+            .assert()
+            .failure();
+        let out = result.get_output();
+        assert!(out.stdout.is_empty(), "{action:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("readiness withheld"));
+        assert_eq!(dir_fingerprint(root), before);
     }
     let output = bvr_cmd(root)
         .args([

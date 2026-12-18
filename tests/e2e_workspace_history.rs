@@ -1003,6 +1003,72 @@ fn workspace_partial_load_continues_when_one_repo_fails() {
 }
 
 #[test]
+fn workspace_unavailable_member_withholds_claims_without_inventing_rejections() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path();
+    let child = issue_line_with_dep("X", "Dependent", "open", 1, "bad-B");
+    let ws = setup_workspace(root, &[("good", &child)]);
+    let original = fs::read_to_string(&ws).unwrap();
+    fs::write(
+        &ws,
+        format!("{original}  - name: bad\n    path: missing\n    prefix: bad-\n"),
+    )
+    .unwrap();
+    let args = [
+        "--workspace",
+        ws.to_str().unwrap(),
+        "--robot-plan",
+        "--check-consistency",
+    ];
+    let json = run_json(&args, root);
+    assert_eq!(json["plan"]["tracks"], serde_json::json!([]));
+    let selected = &json["source_provenance"]["selected"];
+    assert_eq!(selected["issue_count"], 1);
+    assert_eq!(selected["unavailable_repos"], serde_json::json!(["bad"]));
+    assert_eq!(selected["jsonl_load"]["rejected_records"], 0);
+    assert_eq!(selected["jsonl_load"]["readiness_withheld"], true);
+    let check = &json["store_consistency"];
+    assert_eq!(check["check_complete"], false);
+    assert_eq!(check["incomplete_reason"], "workspace_sources_unavailable");
+    assert!(check["jsonl_issue_count"].is_null());
+
+    // Disabling a repository explicitly sets the scope of the graph.
+    fs::write(
+        &ws,
+        format!("{original}  - name: bad\n    path: missing\n    enabled: false\n"),
+    )
+    .unwrap();
+    let scoped = run_json(&args, root);
+    assert_eq!(scoped["plan"]["total_actionable"], 1);
+    assert!(
+        scoped["source_provenance"]["selected"]
+            .get("unavailable_repos")
+            .is_none()
+    );
+}
+
+#[test]
+fn workspace_invalid_utf8_row_preserves_neighbors_and_withholds_claims() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path();
+    let child = issue_line_with_dep("X", "Dependent", "open", 1, "bad-B");
+    let ws = setup_workspace(root, &[("good", &child), ("bad", "")]);
+    let valid = issue_line("Y", "Other", "open", 1);
+    let contents = [b"\xff\n".as_slice(), valid.as_bytes()].concat();
+    fs::write(root.join("bad/.beads/beads.jsonl"), contents).unwrap();
+    let json = run_json(&["--workspace", ws.to_str().unwrap(), "--robot-plan"], root);
+    assert_eq!(json["plan"]["total_actionable"], 0);
+    let selected = &json["source_provenance"]["selected"];
+    assert_eq!(selected["issue_count"], 2);
+    assert_eq!(selected["jsonl_load"]["records"], 3);
+    assert_eq!(selected["jsonl_load"]["rejected_records"], 1);
+    assert_eq!(
+        selected["jsonl_load"]["rejections"],
+        serde_json::json!([{"repo":"bad", "line":1, "reason":"invalid_utf8"}])
+    );
+}
+
+#[test]
 fn workspace_discovery_from_nested_subdir() {
     let temp = tempfile::tempdir().expect("tempdir");
     let root = temp.path();
@@ -1869,6 +1935,16 @@ mod historical_snapshot_integrity {
         let file_diff = json(root, &["--robot-diff", "--diff-since", "baseline.jsonl"]);
         assert_eq!(file_diff["diff"]["summary"]["total_changes"], 0);
         assert_eq!(file_diff["from_data_hash"], diff["from_data_hash"]);
+        let historical_load = &historical["source_provenance"]["selected"]["jsonl_load"];
+        assert_eq!(historical_load["rejected_records"], 2);
+        assert_eq!(historical_load["duplicate_records"], 1);
+        for comparison in [diff, file_diff] {
+            assert_eq!(comparison["from_jsonl_load"], *historical_load);
+            assert_eq!(
+                comparison["source_provenance"]["selected"]["jsonl_load"]["rejected_records"],
+                0
+            );
+        }
     }
 
     #[test]

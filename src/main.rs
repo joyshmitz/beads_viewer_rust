@@ -5884,14 +5884,35 @@ fn build_robot_capacity_output(
         issues.to_vec()
     };
 
-    let issue_map = target_issues
-        .iter()
-        .map(|issue| (issue.id.clone(), issue))
-        .collect::<BTreeMap<_, _>>();
     let open_issues = target_issues
         .iter()
         .filter(|issue| !is_closed_status(&issue.status))
         .collect::<Vec<_>>();
+    let agents = cli.capacity_agents.max(1);
+    let mut output = RobotCapacityOutput {
+        envelope: envelope(issues),
+        agents,
+        label: cli
+            .capacity_label
+            .as_ref()
+            .filter(|label| !label.is_empty())
+            .cloned(),
+        open_issue_count: open_issues.len(),
+        estimate: None,
+        actionable_count: 0,
+        actionable: Vec::new(),
+        bottlenecks: Vec::new(),
+    };
+    // Both the effort estimates and the serial/parallel split depend on
+    // graph depth and roots. Missing blockers can invalidate either.
+    if readiness_withheld {
+        return output;
+    }
+
+    let issue_map = target_issues
+        .iter()
+        .map(|issue| (issue.id.clone(), issue))
+        .collect::<BTreeMap<_, _>>();
     let capacity_graph = bvr::analysis::graph::IssueGraph::build(issues);
     let capacity_metrics = capacity_graph.compute_metrics_with_config(&AnalysisConfig {
         enable_pagerank: false,
@@ -5986,7 +6007,6 @@ fn build_robot_capacity_output(
         (f64::from(parallel_i32) / f64::from(total_i32)) * 100.0
     };
 
-    let agents = cli.capacity_agents.max(1);
     let agents_i64 = i64::try_from(agents).unwrap_or(1);
     let effective_minutes = serial_minutes + parallel_minutes / agents_i64;
     let effective_i32 = i32::try_from(effective_minutes).unwrap_or(i32::MAX);
@@ -6016,20 +6036,7 @@ fn build_robot_capacity_output(
     });
     bottlenecks.truncate(5);
 
-    // Keep effort and chain statistics for the observed graph. Withholding
-    // picks must not turn its serial effort into apparent parallel capacity.
-    if readiness_withheld {
-        actionable.clear();
-    }
-    RobotCapacityOutput {
-        envelope: envelope(issues),
-        agents,
-        label: cli
-            .capacity_label
-            .as_ref()
-            .filter(|label| !label.is_empty())
-            .cloned(),
-        open_issue_count: open_issues.len(),
+    output.estimate = Some(CapacityEstimate {
         total_minutes,
         total_days: f64::from(total_i32) / (60.0 * 8.0),
         serial_minutes,
@@ -6038,10 +6045,11 @@ fn build_robot_capacity_output(
         estimated_days,
         critical_path_length: longest_chain.len(),
         critical_path: longest_chain,
-        actionable_count: actionable.len(),
-        actionable,
-        bottlenecks,
-    }
+    });
+    output.actionable_count = actionable.len();
+    output.actionable = actionable;
+    output.bottlenecks = bottlenecks;
+    output
 }
 
 /// Find the same first longest simple path as lexical DFS, sharing acyclic
@@ -8705,6 +8713,17 @@ struct RobotCapacityOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     label: Option<String>,
     open_issue_count: usize,
+    #[serde(flatten)]
+    estimate: Option<CapacityEstimate>,
+    actionable_count: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    actionable: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    bottlenecks: Vec<CapacityBottleneck>,
+}
+
+#[derive(Debug, Serialize)]
+struct CapacityEstimate {
     total_minutes: i64,
     total_days: f64,
     serial_minutes: i64,
@@ -8714,11 +8733,6 @@ struct RobotCapacityOutput {
     critical_path_length: usize,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     critical_path: Vec<String>,
-    actionable_count: usize,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    actionable: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    bottlenecks: Vec<CapacityBottleneck>,
 }
 
 #[derive(Debug, Serialize)]
@@ -9284,10 +9298,11 @@ mod tests {
         // The open record is still a root, while issue_map has the last closed
         // record. Historical root admission does not apply the child gate.
         assert_eq!(output.actionable, vec!["A"]);
-        assert_eq!(output.critical_path, vec!["A"]);
-        assert_eq!(output.serial_minutes, output.total_minutes);
-        assert!(output.total_minutes > 0);
-        assert_eq!(output.parallel_minutes, 0);
+        let estimate = output.estimate.unwrap();
+        assert_eq!(estimate.critical_path, vec!["A"]);
+        assert_eq!(estimate.serial_minutes, estimate.total_minutes);
+        assert!(estimate.total_minutes > 0);
+        assert_eq!(estimate.parallel_minutes, 0);
     }
 
     #[test]
@@ -9334,10 +9349,11 @@ mod tests {
         let output = super::build_robot_capacity_output(&issues, &cli, false);
         // Median=100 within the selected label. A retains full-graph depth2
         // through C, while B has depth1. Capacity paths retain related edges.
-        assert_eq!(output.total_minutes, 230);
-        assert_eq!(output.serial_minutes, 230);
-        assert_eq!(output.parallel_minutes, 0);
-        assert_eq!(output.critical_path, vec!["A", "B"]);
+        let estimate = output.estimate.unwrap();
+        assert_eq!(estimate.total_minutes, 230);
+        assert_eq!(estimate.serial_minutes, 230);
+        assert_eq!(estimate.parallel_minutes, 0);
+        assert_eq!(estimate.critical_path, vec!["A", "B"]);
         assert_eq!(output.actionable, vec!["A"]);
         assert_eq!(output.open_issue_count, 2);
     }

@@ -381,6 +381,57 @@ fn jsonl_partial_load_keeps_evidence_but_no_claim_paths() {
 }
 
 #[test]
+fn capacity_cannot_schedule_work_from_a_partial_graph() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let plan = |path| {
+        robot_json(
+            root,
+            &["--robot-capacity", "--agents", "2", "--db", path],
+            0,
+        )
+    };
+    let independent = json!({
+        "id":"C", "title":"Independent", "status":"open", "issue_type":"task",
+        "estimated_minutes":60
+    });
+    for (name, timestamp) in [
+        ("bad.jsonl", "2026-03-12T11:41:23Z"),
+        ("good.jsonl", "2026-03-12T13:01:00Z"),
+    ] {
+        let [blocker, child] = blocker_pair(timestamp);
+        write_jsonl(&root.join(name), &[blocker, child, independent.clone()]);
+    }
+
+    let clean = plan("good.jsonl");
+    assert_eq!(clean["actionable"], json!(["B", "C"]));
+    assert_eq!(clean["critical_path"], json!(["B", "X"]));
+    assert!(clean["parallelizable_pct"].as_f64().unwrap() > 0.0);
+    assert!(clean["estimated_days"].as_f64().unwrap() > 0.0);
+
+    let partial = plan("bad.jsonl");
+    assert_eq!(partial["agents"], 2);
+    assert_eq!(partial["open_issue_count"], 2);
+    assert_eq!(partial["actionable_count"], 0);
+    for field in [
+        "actionable",
+        "critical_path",
+        "critical_path_length",
+        "parallelizable_pct",
+        "parallel_minutes",
+        "serial_minutes",
+        "estimated_days",
+        "total_days",
+        "total_minutes",
+    ] {
+        assert!(
+            partial.get(field).is_none(),
+            "partial capacity leaked {field}"
+        );
+    }
+}
+
+#[test]
 fn rejected_jsonl_record_prevents_false_match_even_when_sqlite_is_selected() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

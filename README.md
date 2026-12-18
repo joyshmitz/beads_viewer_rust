@@ -449,7 +449,7 @@ bvr --robot-plan --beads-file issues.jsonl --format json |
 
 `--robot-consistency` reports a partial read under `provenance.selected` with `status: incomplete`, `check_complete: false` and exit code 2. `--check-consistency` adds the check to the requested report and keeps its usual exit code. For `--robot-diff`, inspect `from_jsonl_load` for the older side too. Equal data hashes can conceal different sets of rejected records.
 
-Generate a complete export before acting on the graph. The TUI and publishing commands refuse incomplete input. A failed refresh preserves the previous view or bundle.
+When readiness is withheld, `--robot-capacity` shows the observed open count and omits the critical path and time estimates. Generate a complete export before acting on the graph. The TUI and publishing commands refuse incomplete input. A failed refresh preserves the previous view or bundle.
 
 ### Output formats
 

@@ -201,6 +201,20 @@ class ConsumerTests(unittest.TestCase):
         self.assertEqual(snapshots, {path: path.read_bytes() for path in runs.glob("*.json")})
         self.invoke(ROLLUP, self.known, success=False, error="rejected JSONL records")
 
+    def test_erp_rejects_direct_economics_from_partial_data(self):
+        issues = self.known / ".beads/issues.jsonl"
+        with issues.open("a", encoding="utf-8") as file:
+            file.write("truncated\n")
+        raw = self.invoke(self.binary, "--robot-economics", "--format", "json",
+                          "--beads-file", issues, "--economics-overlay", self.known / ".bv/economics.json")
+        selected = json.loads(raw)["source_provenance"]["selected"]
+        self.assertEqual(selected["jsonl_load"]["rejected_records"], 1)
+        path = self.work / "direct-economics.json"
+        path.write_text(raw, encoding="utf-8")
+        response = self.invoke("jq", "-f", ROOT / "lenses/erp/adapter.jq", path,
+                               success=False, error="incomplete input")
+        self.assertEqual(response, "")
+
     def test_cached_partial_report_cannot_issue_claims_even_with_matching_hashes(self):
         runs = self.generate(self.known)
         path = runs / "delivery.json"

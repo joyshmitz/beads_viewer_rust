@@ -16,6 +16,17 @@
 #   - Nothing here interprets thresholds. "budget_utilization_fraction":
 #     0.95 is a number, not "warning". The receiving system decides.
 
+# Direct users of the adapter may bypass the triad generator. Fail before
+# emitting figures that silently exclude rejected issues.
+if has("source_provenance") then
+  .source_provenance.selected as $source |
+  if ($source | type) != "object"
+    or (($source.unavailable_repos // []) | length) > 0
+    or (($source | has("jsonl_load")) and
+        ($source.jsonl_load.readiness_withheld != false or $source.jsonl_load.rejected_records != 0))
+  then error("incomplete input, inspect source_provenance.selected")
+  else . end
+else . end |
 {
   project: ($ARGS.named.project // "unknown"),
   period_end: .generated_at,

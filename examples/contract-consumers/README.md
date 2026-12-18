@@ -105,7 +105,8 @@ lines and valid updates. A rejected row can hide a blocker even when all
 three reports have the same `data_hash`. Regenerate the export before
 planning if `readiness_withheld` is true. The report generator and
 portfolio reject these inputs even with `BVR_TRIAD_ALLOW_STALE=1`.
-The HTML pages show a warning for affected cached reports.
+The HTML pages show a warning for affected cached reports. The ERP adapter
+also rejects an incomplete economics report when invoked directly.
 
 Earlier binaries omit this diagnostic. For those snapshots compare
 the set of input IDs with `--robot-graph --format json` at

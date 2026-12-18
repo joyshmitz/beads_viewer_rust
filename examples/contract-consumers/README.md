@@ -89,7 +89,9 @@ fresh directory, even if `.bv/economics.json` contains sample rates.
   export BVR_BIN
   source_file=.beads/issues.jsonl
   "$BVR_BIN" --robot-consistency --beads-file "$source_file" --format json |
-    jq -e '.check_complete and .status == "verified_match"'
+    jq -e '.check_complete and .status == "verified_match" and
+      .provenance.selected.jsonl_load.readiness_withheld == false and
+      .provenance.selected.jsonl_load.rejected_records == 0'
   mkdir -p .bv/runs
   reports=$(mktemp -d .bv/runs/verified.XXXXXXXX)
   examples/contract-consumers/triad.sh "$source_file" "$reports/no-overlay.json" "$reports"
@@ -97,10 +99,17 @@ fresh directory, even if `.bv/economics.json` contains sample rates.
 )
 ```
 
-`jsonl_only` means there was no database to compare. For imported or
-hand-edited snapshots, compare the nonblank input IDs with
-`--robot-graph --format json` at `.adjacency.nodes[].id` and reject
-duplicates or missing IDs before trusting any readiness recommendation.
+`jsonl_only` means there was no database to compare. Inspect
+`.provenance.selected.jsonl_load` for the counts of rejected rows, blank
+lines and valid updates. A rejected row can hide a blocker even when all
+three reports have the same `data_hash`. Regenerate the export before
+planning if `readiness_withheld` is true. The report generator and
+portfolio reject these inputs even with `BVR_TRIAD_ALLOW_STALE=1`.
+The HTML pages show a warning for affected cached reports.
+
+Earlier binaries omit this diagnostic. For those snapshots compare
+the set of input IDs with `--robot-graph --format json` at
+`.adjacency.nodes[].id` and check for missing or invalid updates.
 Use `--robot-orient --check-consistency` or `--robot-delivery --check-consistency`
 to include the source and comparison in the report itself. For
 `--robot-economics`, pass `--economics-overlay` with confirmed inputs.

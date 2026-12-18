@@ -434,6 +434,23 @@ SQLite loads use one read-only snapshot for issues, labels, dependencies, and co
 
 It can also aggregate repositories via `.bv/workspace.yaml`. A SQLite or live Dolt source failure aborts the workspace load instead of omitting that repository. An explicit `BV_DATA_SOURCE=sqlite|jsonl` choice is mandatory for every enabled repository; automatic discovery can still skip repositories without a configured, readable tracker. The automatic nonrobot SQLite fallback described above also applies within workspaces.
 
+### Incomplete JSONL snapshots
+
+If a malformed record hides a blocker, the remaining task can look ready. Robot commands keep the valid rows for inspection and withhold recommendations across the entire selected graph. The same guard applies when an enabled workspace member cannot be read. Inspect the input before interpreting an empty plan.
+
+```bash
+bvr --robot-plan --beads-file issues.jsonl --format json |
+  jq '.source_provenance.selected | {issue_count, jsonl_load, unavailable_repos}'
+```
+
+- `jsonl_load.records` counts nonblank records before filters. `blank_lines` counts empty or whitespace-only lines. `duplicate_records` counts valid updates to existing IDs. The last valid update wins.
+- `rejected_records` counts malformed JSON, invalid UTF-8, oversized records and issues that fail validation. `rejections` shows up to 32 examples with one-based line numbers, reason, and an ID or workspace member when available. Any rejection sets `readiness_withheld`, even if a later record for that ID is valid.
+- `unavailable_repos` names enabled members that automatic discovery could not load. They do not add to the rejected row count. A clean empty snapshot has no rejections, unavailable members or picks.
+
+`--robot-consistency` reports a partial read under `provenance.selected` with `status: incomplete`, `check_complete: false` and exit code 2. `--check-consistency` adds the check to the requested report and keeps its usual exit code. For `--robot-diff`, inspect `from_jsonl_load` for the older side too. Equal data hashes can conceal different sets of rejected records.
+
+Generate a complete export before acting on the graph. The TUI and publishing commands refuse incomplete input. A failed refresh preserves the previous view or bundle.
+
 ### Output formats
 
 Robot commands can emit:

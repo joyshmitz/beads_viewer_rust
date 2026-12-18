@@ -1197,6 +1197,60 @@ fn schema_prop_count() -> Value {
     serde_json::json!({"type": "integer", "minimum": 0})
 }
 
+fn jsonl_load_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "description": "JSONL rows observed before filtering. Valid duplicates keep the last valid update.",
+        "properties": {
+            "records": schema_prop_count(),
+            "blank_lines": schema_prop_count(),
+            "duplicate_records": schema_prop_count(),
+            "rejected_records": schema_prop_count(),
+            "readiness_withheld": {
+                "type": "boolean",
+                "description": "A rejected row or an unavailable workspace member could hide a blocker.",
+            },
+            "rejections": {
+                "type": "array",
+                "maxItems": crate::loader::MAX_REJECTION_SAMPLES,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "line": {"type": "integer", "minimum": 1},
+                        "reason": {
+                            "type": "string",
+                            "enum": ["line_too_long", "invalid_utf8", "malformed_record", "invalid_issue"],
+                        },
+                        "id": schema_prop("string"),
+                        "repo": schema_prop("string"),
+                    },
+                    "required": ["line", "reason"],
+                },
+            },
+        },
+        "required": ["records", "blank_lines", "duplicate_records", "rejected_records", "readiness_withheld"],
+    })
+}
+
+fn selected_source_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "kind": {"type": "string", "enum": ["jsonl", "sqlite", "dolt", "workspace", "git_history"]},
+            "path": schema_prop("string"),
+            "size_bytes": schema_prop_count(),
+            "modified_at": schema_prop_dt(),
+            "wal_present": schema_prop("boolean"),
+            "wal_size_bytes": schema_prop_count(),
+            "issue_count": schema_prop_count(),
+            "data_hash": schema_prop("string"),
+            "jsonl_load": jsonl_load_schema(),
+            "unavailable_repos": {"type": "array", "items": schema_prop("string")},
+        },
+        "required": ["kind", "path"],
+    })
+}
+
 fn simple_command_schema(title: &str, description: &str, properties: Value) -> Value {
     serde_json::json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1412,7 +1466,7 @@ pub fn generate_robot_schemas() -> RobotSchemas {
             },
             "data_hash": {
                 "type": "string",
-                "description": "Fingerprint of source beads.jsonl for cache validation",
+                "description": "Fingerprint of loaded issues. Inspect source provenance separately for missing input.",
             },
             "output_format": {
                 "type": "string",
@@ -1426,6 +1480,7 @@ pub fn generate_robot_schemas() -> RobotSchemas {
             "source_provenance": {
                 "type": "object",
                 "description": "Read-only metadata describing the chosen issue store snapshot and any detected peer store",
+                "properties": {"selected": selected_source_schema()},
             },
             "store_consistency": {
                 "type": "object",
@@ -1766,6 +1821,7 @@ pub fn generate_robot_schemas() -> RobotSchemas {
                 "data_hash": schema_prop("string"),
                 "since": schema_prop("string"),
                 "since_commit": schema_prop("string"),
+                "from_jsonl_load": jsonl_load_schema(),
                 "new": {"type": "array"},
                 "closed": {"type": "array"},
                 "modified": {"type": "array"},
@@ -2439,20 +2495,7 @@ pub fn generate_robot_schemas() -> RobotSchemas {
                 "provenance": {
                     "type": "object",
                     "properties": {
-                        "selected": {
-                            "type": "object",
-                            "properties": {
-                                "kind": {"type": "string", "enum": ["jsonl", "sqlite", "dolt", "workspace", "git_history"]},
-                                "path": schema_prop("string"),
-                                "size_bytes": schema_prop_count(),
-                                "modified_at": schema_prop_dt(),
-                                "wal_present": schema_prop("boolean"),
-                                "wal_size_bytes": schema_prop_count(),
-                                "issue_count": schema_prop_count(),
-                                "data_hash": schema_prop("string"),
-                            },
-                            "required": ["kind", "path"],
-                        },
+                        "selected": selected_source_schema(),
                         "peer": {"type": "object"},
                         "selection_reason": schema_prop("string"),
                         "read_only": schema_prop("boolean"),

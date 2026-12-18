@@ -200,6 +200,33 @@ fn robot_json(cwd: &Path, args: &[&str], code: i32) -> Value {
 }
 
 #[test]
+fn jsonl_diagnostics_are_discoverable_in_envelope_consistency_and_diff_schemas() {
+    let temp = tempfile::tempdir().unwrap();
+    let full = robot_json(temp.path(), &["--robot-schema"], 0);
+    let plan = robot_json(
+        temp.path(),
+        &["--robot-schema", "--schema-command", "plan"],
+        0,
+    );
+    assert_eq!(plan["envelope"], full["envelope"]);
+    let provenance = &full["envelope"]["properties"]["source_provenance"];
+    let selected = &provenance["properties"]["selected"];
+    assert_eq!(
+        selected,
+        &full["commands"]["robot-consistency"]["properties"]["provenance"]["properties"]["selected"]
+    );
+    let load = &selected["properties"]["jsonl_load"];
+    assert_eq!(
+        load,
+        &full["commands"]["robot-diff"]["properties"]["from_jsonl_load"]
+    );
+    assert_eq!(load["properties"]["readiness_withheld"]["type"], "boolean");
+    assert_eq!(load["properties"]["rejected_records"]["minimum"], 0);
+    assert_eq!(load["properties"]["rejections"]["maxItems"], 32);
+    assert_eq!(selected["properties"]["unavailable_repos"]["type"], "array");
+}
+
+#[test]
 fn rejected_jsonl_blocker_never_releases_the_dependent() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

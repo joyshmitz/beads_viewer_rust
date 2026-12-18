@@ -595,6 +595,7 @@ fn main() -> ExitCode {
                     "schema_version": schemas.schema_version,
                     "generated_at": schemas.generated_at,
                     "command": command_key,
+                    "envelope": schemas.envelope,
                     "schema": schema,
                 });
                 if let Err(error) = emit_with_stats(cli.format, &single, cli.stats) {

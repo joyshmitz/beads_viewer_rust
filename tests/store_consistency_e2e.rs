@@ -445,10 +445,28 @@ fn rejected_jsonl_record_prevents_false_match_even_when_sqlite_is_selected() {
     );
     let pair = blocker_pair("2026-03-12T11:41:23Z");
     let jsonl = beads.join("issues.jsonl");
-    let check = |file, code| robot_json(root, &["--robot-consistency", "--beads-file", file], code);
+    let check = |file, code| {
+        robot_json(
+            root,
+            &[
+                "--robot-consistency",
+                "--beads-file",
+                file,
+                "--consistency-timeout-ms",
+                "30000",
+            ],
+            code,
+        )
+    };
     // The surviving rows alone match the database. Validation of the extra
     // row is the only thing that distinguishes the partial read.
     write_jsonl(&jsonl, &pair[1..]);
+    assert_eq!(check(".beads/beads.db", 0)["status"], "verified_match");
+    // Both readers accept the largest allowed record with a CRLF terminator.
+    let mut row = pair[1].to_string().into_bytes();
+    row.resize(10 * 1024 * 1024, b' ');
+    row.extend_from_slice(b"\r\n");
+    fs::write(&jsonl, row).unwrap();
     assert_eq!(check(".beads/beads.db", 0)["status"], "verified_match");
     write_jsonl(&jsonl, &pair);
     let before = dir_fingerprint(&beads);

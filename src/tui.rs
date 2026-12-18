@@ -16070,7 +16070,7 @@ impl BvrApp {
             return;
         };
         if let Err(error) = snapshot.require_complete() {
-            self.status_msg = format!("Refresh skipped: {error}").into();
+            self.status_msg = format!("Refresh skipped: {error}");
             return;
         }
         let issues = snapshot.issues;
@@ -17335,27 +17335,27 @@ impl BvrApp {
         &self,
         reference: &str,
     ) -> std::result::Result<crate::analysis::diff::SnapshotDiff, String> {
+        let compare = |snapshot: Result<loader::IssueSnapshot>| {
+            let before = snapshot.map_err(|error| error.to_string())?;
+            before
+                .require_complete()
+                .map_err(|error| error.to_string())?;
+            Ok(crate::analysis::diff::compare_snapshots(
+                &before.issues,
+                &self.analyzer.issues,
+            ))
+        };
         // Try file path first
         let path = std::path::Path::new(reference);
         if path.is_file() {
-            let before = crate::loader::load_issues_from_file(path)
-                .map_err(|e| format!("load file: {e}"))?;
-            return Ok(crate::analysis::diff::compare_snapshots(
-                &before,
-                &self.analyzer.issues,
-            ));
+            return compare(loader::load_jsonl_snapshot(path));
         }
 
         // Try repo-relative path
         if let Some(ref root) = self.repo_root {
             let rooted = root.join(reference);
             if rooted.is_file() {
-                let before = crate::loader::load_issues_from_file(&rooted)
-                    .map_err(|e| format!("load file: {e}"))?;
-                return Ok(crate::analysis::diff::compare_snapshots(
-                    &before,
-                    &self.analyzer.issues,
-                ));
+                return compare(loader::load_jsonl_snapshot(&rooted));
             }
         }
 
@@ -17384,13 +17384,9 @@ impl BvrApp {
                 .map_err(|e| format!("git show: {e}"))?;
 
             if output.status.success() {
-                let content = String::from_utf8_lossy(&output.stdout);
-                let before = crate::loader::parse_issues_from_text(&content)
-                    .map_err(|e| format!("parse: {e}"))?;
-                return Ok(crate::analysis::diff::compare_snapshots(
-                    &before,
-                    &self.analyzer.issues,
-                ));
+                let content = std::str::from_utf8(&output.stdout)
+                    .map_err(|error| format!("invalid UTF-8 in historical snapshot: {error}"))?;
+                return compare(loader::parse_jsonl_snapshot(content));
             }
         }
 
@@ -31794,6 +31790,52 @@ mod tests {
             "status should explain invalid ref: {}",
             app.status_msg
         );
+    }
+
+    #[test]
+    fn time_travel_rejects_partial_file_and_git_baselines() {
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path();
+        let mut app = new_app(ViewMode::Main, 0);
+        app.repo_root = Some(root.to_path_buf());
+        let row = r#"{"id":"A","title":"A","status":"open","issue_type":"task"}"#;
+        let baseline = root.join("mixed-baseline.jsonl");
+        std::fs::write(&baseline, row).unwrap();
+        assert!(
+            app.load_time_travel_diff(baseline.to_str().unwrap())
+                .is_ok()
+        );
+
+        let partial = format!("{row}\ntruncated\n");
+        std::fs::write(&baseline, &partial).unwrap();
+        std::fs::create_dir(root.join(".beads")).unwrap();
+        std::fs::write(root.join(".beads/issues.jsonl"), partial).unwrap();
+        for args in [
+            &["init", "--quiet"][..],
+            &["add", "--force", ".beads/issues.jsonl"],
+            &["commit", "--quiet", "-m", "Partial baseline"],
+        ] {
+            let result = crate::git_fixture::command("git")
+                .current_dir(root)
+                .args([
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(["-c", "user.name=Test", "-c", "user.email=test@example.test"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{result:?}");
+        }
+        for reference in [baseline.to_str().unwrap(), "mixed-baseline.jsonl", "HEAD"] {
+            let error = app.load_time_travel_diff(reference).unwrap_err();
+            assert!(
+                error.contains("rejected JSONL records"),
+                "{reference}: {error}"
+            );
+        }
     }
 
     #[test]

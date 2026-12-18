@@ -16,7 +16,10 @@ pub const BEADS_DIR_ENV: &str = "BEADS_DIR";
 static ROBOT_WARNING_SUPPRESSION: AtomicBool = AtomicBool::new(false);
 
 const PREFERRED_JSONL_NAMES: &[&str] = &["beads.jsonl", "issues.jsonl", "beads.base.jsonl"];
-const MAX_LINE_BYTES: usize = 10 * 1024 * 1024;
+pub(crate) const MAX_LINE_BYTES: usize = 10 * 1024 * 1024;
+// Permit CRLF after a full-size record. An unterminated chunk larger
+// than MAX_LINE_BYTES still counts as a single oversized record.
+pub(crate) const JSONL_READ_LIMIT: u64 = MAX_LINE_BYTES as u64 + 2;
 pub const SPRINTS_FILE_NAME: &str = "sprints.jsonl";
 pub const WORKSPACE_CONFIG_PATH: &str = ".bv/workspace.yaml";
 const DEFAULT_WORKSPACE_DISCOVERY_PATTERNS: &[&str] = &[
@@ -1352,6 +1355,14 @@ fn wait_for_bd_export(
     }
 }
 
+pub(crate) fn jsonl_line_too_long(line: &[u8]) -> bool {
+    let record = line
+        .strip_suffix(b"\r\n")
+        .or_else(|| line.strip_suffix(b"\n"))
+        .unwrap_or(line);
+    record.len() > MAX_LINE_BYTES
+}
+
 /// Parse a complete live snapshot strictly. A corrupt or partial export must
 /// never become a successful partial database or silently select stale JSONL.
 fn parse_bd_export(mut reader: impl BufRead) -> BdSnapshotResult {
@@ -1362,14 +1373,14 @@ fn parse_bd_export(mut reader: impl BufRead) -> BdSnapshotResult {
     loop {
         line.clear();
         let bytes = (&mut reader)
-            .take(MAX_LINE_BYTES as u64 + 1)
+            .take(JSONL_READ_LIMIT)
             .read_line(&mut line)
             .map_err(|error| format!("could not read JSONL line {}: {error}", line_no + 1))?;
         if bytes == 0 {
             break;
         }
         line_no += 1;
-        if bytes > MAX_LINE_BYTES {
+        if jsonl_line_too_long(line.as_bytes()) {
             return Err(format!(
                 "JSONL line {line_no} exceeded {MAX_LINE_BYTES} bytes"
             ));
@@ -2182,7 +2193,7 @@ pub fn load_issues_from_file(path: &Path) -> Result<Vec<Issue>> {
     Ok(load_jsonl_snapshot(path)?.issues)
 }
 
-fn load_jsonl_snapshot(path: &Path) -> Result<IssueSnapshot> {
+pub(crate) fn load_jsonl_snapshot(path: &Path) -> Result<IssueSnapshot> {
     read_jsonl_snapshot(BufReader::new(File::open(path)?), Some(path))
 }
 
@@ -2205,14 +2216,14 @@ fn read_jsonl_snapshot(mut reader: impl BufRead, path: Option<&Path>) -> Result<
     loop {
         raw.clear();
         let bytes = (&mut reader)
-            .take(MAX_LINE_BYTES as u64 + 1)
+            .take(JSONL_READ_LIMIT)
             .read_until(b'\n', &mut raw)?;
         if bytes == 0 {
             break;
         }
         line_no += 1;
 
-        if bytes > MAX_LINE_BYTES {
+        if jsonl_line_too_long(&raw) {
             if !raw.ends_with(b"\n") {
                 reader.skip_until(b'\n')?;
             }
@@ -3360,6 +3371,19 @@ mod tests {
         let output = serde_json::to_string(&report).unwrap();
         assert!(!output.contains("private description"));
         assert!(!output.contains("private malformed content"));
+    }
+
+    #[test]
+    fn jsonl_record_size_limit_is_independent_of_line_ending() {
+        let row = r#"{"id":"A","title":"A","status":"open","issue_type":"task"}"#;
+        let padded = row.to_owned() + &" ".repeat(MAX_LINE_BYTES - row.len());
+        for ending in ["", "\n", "\r\n"] {
+            let body = format!("{padded}{ending}");
+            let snapshot = parse_jsonl_snapshot(&body).unwrap();
+            assert_eq!(snapshot.issues.len(), 1, "{ending:?}");
+            snapshot.require_complete().unwrap();
+            assert_eq!(parse_bd_export(body.as_bytes()).unwrap().len(), 1);
+        }
     }
 
     #[test]

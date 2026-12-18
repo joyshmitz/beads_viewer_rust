@@ -12,9 +12,10 @@ use sha2::{Digest, Sha256};
 
 use crate::Result;
 use crate::loader::{
-    BEADS_DB_ENV, DATA_SOURCE_ENV, IssueSnapshot, IssueSource, JsonlLoadReport, beads_db_env_file,
-    data_source_mode_label, find_jsonl_path, is_bd_workspace, is_sqlite_path, read_beads_metadata,
-    resolve_beads_redirect, resolve_metadata_path, select_issue_source, sqlite_wal_path,
+    BEADS_DB_ENV, DATA_SOURCE_ENV, IssueSnapshot, IssueSource, JSONL_READ_LIMIT, JsonlLoadReport,
+    MAX_LINE_BYTES, beads_db_env_file, data_source_mode_label, find_jsonl_path, is_bd_workspace,
+    is_sqlite_path, jsonl_line_too_long, read_beads_metadata, resolve_beads_redirect,
+    resolve_metadata_path, select_issue_source, sqlite_wal_path,
 };
 use crate::model::Issue;
 use crate::robot::{compute_data_hash, hex_lower};
@@ -24,7 +25,6 @@ const DEFAULT_LOCK_WAIT_MS: u64 = 150;
 const DEFAULT_MAX_ISSUES: usize = 50_000;
 const DEFAULT_MAX_JSONL_BYTES: u64 = 64 * 1024 * 1024;
 const DEFAULT_MAX_DIAGNOSTICS: usize = 100;
-const MAX_JSONL_LINE_BYTES: u64 = 10 * 1024 * 1024;
 const PREFERRED_SQLITE_NAMES: &[&str] = &["beads.db", "beads.sqlite", "beads.sqlite3"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -983,7 +983,7 @@ fn read_jsonl_summaries_bounded(
 
         raw_line.clear();
         let read = (&mut reader)
-            .take(MAX_JSONL_LINE_BYTES + 1)
+            .take(JSONL_READ_LIMIT)
             .read_until(b'\n', &mut raw_line)
             .map_err(|err| BoundedReadError::Incomplete {
                 status: ConsistencyStatus::Unavailable,
@@ -1007,12 +1007,12 @@ fn read_jsonl_summaries_bounded(
         }
         hasher.update(&raw_line);
 
-        if read as u64 > MAX_JSONL_LINE_BYTES {
+        if jsonl_line_too_long(&raw_line) {
             return Err(BoundedReadError::Incomplete {
                 status: ConsistencyStatus::Unstable,
                 reason: "jsonl_line_limit_exceeded",
                 detail: format!(
-                    "JSONL line {line_no} exceeded {MAX_JSONL_LINE_BYTES} bytes during consistency check"
+                    "JSONL line {line_no} exceeded {MAX_LINE_BYTES} bytes during consistency check"
                 ),
             });
         }

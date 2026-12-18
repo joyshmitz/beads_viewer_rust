@@ -19,10 +19,14 @@ import html
 import json
 import os
 from pathlib import Path
+import sys
 from typing import Any
 
-
 SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR.parent))
+from contracts import source_warning
+
+
 DEFAULT_RUNS_DIR = Path(".bv/runs")
 DEFAULT_OUT_DIR = Path(".bv/audience-html")
 EMPTY_VALUE = "—"
@@ -127,6 +131,9 @@ def tripped_guards(economics: dict[str, Any] | None) -> list[str]:
 
 
 def report_warning(docs: list[dict[str, Any] | None]) -> str:
+    for doc in docs:
+        if doc is not None and (warning := source_warning(doc)):
+            return f'<div class="warning">Cannot use reports with {esc(warning)}</div>'
     for field in ("data_hash", "version"):
         values = {str(doc.get(field) or "") for doc in docs if doc is not None}
         if "" in values or len(values) != 1:

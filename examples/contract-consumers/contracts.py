@@ -85,9 +85,36 @@ def check_source(path):
             )
 
 
+def source_warning(data):
+    # data_hash describes surviving issues. The same hash can be produced
+    # after dropping an invalid blocker or by a genuinely complete export.
+    if "source_provenance" not in data:  # Older cached reports.
+        return ""
+    provenance = data["source_provenance"]
+    selected = provenance.get("selected") if isinstance(provenance, dict) else None
+    if not isinstance(selected, dict):
+        return "invalid source metadata"
+    if selected.get("unavailable_repos"):
+        return "unavailable workspace sources"
+    if "jsonl_load" not in selected:
+        return ""
+    load = selected["jsonl_load"]
+    if (not isinstance(load, dict) or type(load.get("rejected_records")) is not int
+            or load["rejected_records"] < 0 or type(load.get("readiness_withheld")) is not bool):
+        return "invalid source metadata"
+    if load["rejected_records"]:
+        return "rejected JSONL records"
+    if load["readiness_withheld"]:
+        return "readiness withheld"
+    return ""
+
+
 def check_report(name, data):
     if not isinstance(data, dict) or data.get("output_format") != "json":
         raise ValueError(f"not a {name} JSON envelope")
+    warning = source_warning(data)
+    if warning:
+        raise ValueError(f"refusing {name} with {warning}")
     for field in ("version", "data_hash", "generated_at"):
         if not isinstance(data.get(field), str) or not data[field].strip():
             raise ValueError(f"missing {field} in {name}")

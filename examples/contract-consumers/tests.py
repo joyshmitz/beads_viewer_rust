@@ -188,6 +188,41 @@ class ConsumerTests(unittest.TestCase):
         self.invoke(TRIAD, self.unknown / ".beads/issues.jsonl", invalid, runs, success=False)
         self.assertEqual(snapshots, {path: path.read_bytes() for path in runs.glob("*.json")})
 
+    def test_partial_jsonl_does_not_replace_reports_or_enter_portfolio(self):
+        runs = self.generate(self.known)
+        snapshots = {path: path.read_bytes() for path in runs.glob("*.json")}
+        issues = self.known / ".beads/issues.jsonl"
+        with issues.open("a", encoding="utf-8") as file:
+            file.write('{"id":"B","title":"lost","issue_type":"task","status":""}\n')
+        # A stale-export override cannot authorize a rejected record.
+        self.env["BVR_TRIAD_ALLOW_STALE"] = "1"
+        self.invoke(TRIAD, issues, self.known / ".bv/economics.json", runs,
+                    success=False, error="rejected JSONL records")
+        self.assertEqual(snapshots, {path: path.read_bytes() for path in runs.glob("*.json")})
+        self.invoke(ROLLUP, self.known, success=False, error="rejected JSONL records")
+
+    def test_cached_partial_report_cannot_issue_claims_even_with_matching_hashes(self):
+        runs = self.generate(self.known)
+        path = runs / "delivery.json"
+        data = json.loads(path.read_bytes())
+        for selected, problem in [
+            ({"jsonl_load": {"rejected_records": 1, "readiness_withheld": True}}, "rejected JSONL records"),
+            ({"unavailable_repos": ["missing"]}, "unavailable workspace"),
+            ({"jsonl_load": "broken"}, "invalid source metadata"),
+            (None, "invalid source metadata"),
+        ]:
+            with self.subTest(selected=selected):
+                data["source_provenance"]["selected"] = selected
+                path.write_text(json.dumps(data), encoding="utf-8")
+                for lens in ["engineer", "owner", "investor"]:
+                    self.assertEqual(self.brief(lens, runs, success=False, error=problem), "")
+                pages = self.pages(runs)
+                self.assertEqual(set(pages), {"index", "engineer", "owner", "investor"})
+                for page in pages.values():
+                    self.assertIn(problem, page)
+                    self.assertNotIn("br update", page)
+                    self.assertNotIn("85 USD", page)
+
     def test_explicit_mismatched_hash_is_rejected_by_shell_lenses(self):
         runs = self.generate(self.unknown)
         other = self.project("other", 60)

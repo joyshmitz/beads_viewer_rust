@@ -171,6 +171,85 @@ fn fork_reports_keep_their_payload_and_source_context_in_pretty_json_and_toon() 
     }
 }
 
+fn blocker_pair(updated_at: &str) -> [Value; 2] {
+    [
+        json!({
+            "id": "B", "title": "Blocker", "status": "open", "issue_type": "task",
+            "created_at": "2026-03-12T13:00:00Z", "updated_at": updated_at
+        }),
+        json!({
+            "id": "X", "title": "Dependent", "status": "open", "issue_type": "task",
+            "dependencies": [{"issue_id": "X", "depends_on_id": "B", "type": "blocks"}]
+        }),
+    ]
+}
+
+fn robot_json(cwd: &Path, args: &[&str], code: i32) -> Value {
+    let output = bvr_cmd(cwd)
+        .args(args)
+        .args(["--format", "json"])
+        .assert()
+        .code(code);
+    let stderr = &output.get_output().stderr;
+    assert!(
+        stderr.is_empty(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(stderr)
+    );
+    serde_json::from_slice(&output.get_output().stdout).expect("one robot JSON document")
+}
+
+#[test]
+fn rejected_jsonl_blocker_never_releases_the_dependent() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let plan = |path| robot_json(root, &["--robot-plan", "--beads-file", path], 0);
+    write_jsonl(
+        &root.join("good.jsonl"),
+        &blocker_pair("2026-03-12T13:01:00Z"),
+    );
+    write_jsonl(
+        &root.join("bad.jsonl"),
+        &blocker_pair("2026-03-12T11:41:23Z"),
+    );
+    let before = dir_fingerprint(root);
+    let good = plan("good.jsonl");
+    assert_eq!(good["source_provenance"]["selected"]["issue_count"], 2);
+    assert_eq!(good["plan"]["total_actionable"], 1);
+    assert_eq!(good["plan"]["tracks"][0]["items"][0]["id"], "B");
+    assert_eq!(
+        good["plan"]["tracks"][0]["items"][0]["unblocks"],
+        json!(["X"])
+    );
+
+    let bad = plan("bad.jsonl");
+    assert_eq!(
+        bad["plan"]["tracks"],
+        json!([]),
+        "a skipped B cannot release X"
+    );
+    assert_eq!(bad["plan"]["total_actionable"], 0);
+    assert!(bad["plan"]["summary"]["highest_impact"].is_null());
+    let selected = &bad["source_provenance"]["selected"];
+    assert_eq!(selected["issue_count"], 1);
+    let load = &selected["jsonl_load"];
+    assert_eq!(load["records"], 2);
+    assert_eq!(load["rejected_records"], 1);
+    assert_eq!(load["rejections"][0]["line"], 1);
+    assert_eq!(load["rejections"][0]["id"], "B");
+    assert_eq!(load["readiness_withheld"], true);
+    let check = robot_json(
+        root,
+        &["--robot-consistency", "--beads-file", "bad.jsonl"],
+        2,
+    );
+    assert_eq!(check["provenance"]["selected"]["jsonl_load"], *load);
+    assert_eq!(check["status"], "incomplete");
+    assert_eq!(check["check_complete"], false);
+    assert_eq!(check["incomplete_reason"], "jsonl_records_rejected");
+    assert_eq!(dir_fingerprint(root), before);
+}
+
 // Neither a pending WAL transaction nor an exclusive database lock may
 // be mistaken for an idle checkpoint. POSIX locks are process-wide.
 #[cfg(unix)]
